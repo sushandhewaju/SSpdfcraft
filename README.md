@@ -4,9 +4,9 @@
 
 ## Download & Run on Windows
 
-1. Download **`SSpdfcraft.exe`** directly from:
-   - The [Latest Release](https://github.com/sushandhewaju/SSpdfcraft/releases/latest) (recommended), **or**
-   - Directly from the repository root: [`SSpdfcraft.exe`](./SSpdfcraft.exe)
+1. Download **`SSpdfcraft.exe`** directly with one click:
+   - **[Download `SSpdfcraft.exe` (Windows 64-bit, ~15 MB)](https://github.com/sushandhewaju/SSpdfcraft/raw/main/SSpdfcraft.exe)**
+   - Or browse [`SSpdfcraft.exe`](./SSpdfcraft.exe) in this repository / [Releases](https://github.com/sushandhewaju/SSpdfcraft/releases/latest)
 2. Double-click **`SSpdfcraft.exe`** — no installation, no Python, no Node.js, and no internet connection required.
 3. SSpdfcraft starts a private local server on `127.0.0.1` and opens in a clean standalone desktop app window (using Microsoft Edge/Chrome App Mode, with automatic fallback to your default browser). Closing the window cleanly shuts down the background process.
 
