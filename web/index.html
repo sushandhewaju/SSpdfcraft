@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SSpdfcraft — Unlimited Offline PDF Editor & Toolkit</title>
+  <meta name="description" content="SSpdfcraft is a fast, 100% offline desktop PDF editor and toolkit with zero file, page, or hourly limits." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230F766E'/%3E%3Cpath d='M18 14h18l10 10v26a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z' fill='%23ffffff'/%3E%3Cpath d='M36 14v10h10' fill='%2399F6E4'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='Segoe UI,Arial,sans-serif' font-weight='800' font-size='13' fill='%230F766E'%3EPDF%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./src/styles/main.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <button class="brand-btn" id="brand-home-btn" title="Back to Home">
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28">
+              <rect width="32" height="32" rx="8" fill="#0F766E" />
+              <path d="M9 7h9l5 5v13a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z" fill="#ffffff" />
+              <path d="M18 7v5h5" fill="#99F6E4" />
+              <rect x="10.5" y="15.5" width="10" height="2" rx="1" fill="#0F766E" />
+              <rect x="10.5" y="19.5" width="7" height="2" rx="1" fill="#14B8A6" />
+            </svg>
+          </span>
+          <span class="brand-text">SS<span class="brand-accent">pdfcraft</span></span>
+        </button>
+
+        <div class="all-tools-wrapper" id="all-tools-wrapper">
+          <button class="nav-btn nav-btn-primary" id="all-tools-btn" aria-expanded="false">
+            All Tools
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="mega-menu hidden" id="mega-menu" role="menu"></div>
+        </div>
+
+        <nav class="quick-nav" aria-label="Primary tools">
+          <button class="nav-btn" data-tool="edit">Edit</button>
+          <button class="nav-btn" data-tool="merge">Merge</button>
+          <button class="nav-btn" data-tool="split">Split</button>
+          <button class="nav-btn" data-tool="compress">Compress</button>
+          <button class="nav-btn" data-tool="sign">Sign</button>
+          <button class="nav-btn" data-tool="pdf-to-images">Convert</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="search-box">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="global-search" placeholder="Search 28 tools… (Ctrl+K)" autocomplete="off" />
+          <div class="search-results hidden" id="search-results"></div>
+        </div>
+
+        <span class="offline-pill" title="All processing runs locally on your PC — no file size, page, or hourly limits">
+          <span class="offline-dot"></span>
+          Offline &bull; Unlimited
+        </span>
+
+        <button class="icon-btn" id="theme-toggle-btn" title="Toggle Dark / Light theme" aria-label="Toggle theme">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+
+        <button class="icon-btn icon-btn-danger" id="quit-app-btn" title="Close SSpdfcraft server" aria-label="Quit app">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main-content" class="main-content"></main>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <div id="modal-root"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
