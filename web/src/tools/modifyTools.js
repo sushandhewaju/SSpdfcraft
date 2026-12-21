@@ -16,6 +16,11 @@ import {
   createProgressUI,
   escapeHtml,
 } from '../utils/pdfEngine.js';
+import {
+  getFontSet,
+  drawShapedText,
+  warnUnsupportedChars,
+} from '../utils/pdfFonts.js';
 
 // Helper for single-PDF tools
 function singlePdfFlow(root, { tool, initialPdf, onBack }, onReady) {
@@ -736,7 +741,6 @@ export function mountWatermarkTool(root, ctx) {
     body.querySelector('#wm-run').addEventListener('click', async () => {
       try {
         const doc = await PDFDocument.load(bytes);
-        const font = await doc.embedFont(StandardFonts.HelveticaBold);
         const size = parseFloat(body.querySelector('#wm-size').value) || 54;
         const angle = parseFloat(body.querySelector('#wm-angle').value) || 0;
         const opacity = Math.max(0.05, Math.min(1, parseFloat(body.querySelector('#wm-opacity').value) || 0.22));
@@ -744,12 +748,16 @@ export function mountWatermarkTool(root, ctx) {
         const color = hexToRgb(body.querySelector('#wm-color').value);
 
         let embeddedImg = null;
+        let fontSet = null;
         if (typeSel.value === 'image') {
           if (!logoBytes) { showToast('Please pick a logo image first', 'error'); return; }
           embeddedImg = logoMime.includes('png') ? await doc.embedPng(logoBytes) : await doc.embedJpg(logoBytes);
+        } else {
+          fontSet = await getFontSet(doc, { bold: true });
         }
 
         const text = body.querySelector('#wm-text').value || 'WATERMARK';
+        const missingChars = new Set();
         for (const pg of doc.getPages()) {
           const { width, height } = pg.getSize();
           const drawAt = (cx, cy) => {
@@ -765,16 +773,18 @@ export function mountWatermarkTool(root, ctx) {
                 rotate: degrees(angle),
               });
             } else {
-              const tw = font.widthOfTextAtSize(text, size);
-              pg.drawText(text, {
-                x: cx - tw / 2,
-                y: cy - size / 3,
+              const res = drawShapedText(pg, fontSet, text, {
+                x: cx,
+                y: cy,
                 size,
-                font,
                 color,
                 opacity,
-                rotate: degrees(angle),
+                angle,
+                align: 'center',
+                verticalAlign: 'middle',
+                actualText: true,
               });
+              for (const ch of res.missingChars) missingChars.add(ch);
             }
           };
 
@@ -791,6 +801,10 @@ export function mountWatermarkTool(root, ctx) {
           } else {
             drawAt(width / 2, height / 2);
           }
+        }
+
+        if (missingChars.size > 0) {
+          warnUnsupportedChars(Array.from(missingChars), showToast);
         }
 
         const outBytes = await doc.save();
