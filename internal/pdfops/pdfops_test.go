@@ -4,8 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/pdfcpu/pdfcpu/pkg/api"
 )
 
 // minimalValidPDF generates a valid 2-page PDF in memory for automated testing.
@@ -162,5 +168,39 @@ func TestBuildDocx(t *testing.T) {
 	}
 	if !foundDoc {
 		t.Fatalf("word/document.xml not found in docx")
+	}
+}
+
+func TestExtractImagesDimensions(t *testing.T) {
+	ctx := context.Background()
+	img := image.NewRGBA(image.Rect(0, 0, 48, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 48; x++ {
+			img.Set(x, y, color.RGBA{R: 15, G: 118, B: 110, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+
+	var pdfBuf bytes.Buffer
+	if err := api.ImportImages(ctx, nil, &pdfBuf, []io.Reader{bytes.NewReader(jpgBuf.Bytes())}, nil, relaxedConf()); err != nil {
+		t.Fatalf("import image into pdf: %v", err)
+	}
+
+	extracted, err := ExtractImages(ctx, pdfBuf.Bytes())
+	if err != nil {
+		t.Fatalf("ExtractImages failed: %v", err)
+	}
+	if len(extracted) != 1 {
+		t.Fatalf("expected 1 extracted image, got %d", len(extracted))
+	}
+	if extracted[0].Width != 48 || extracted[0].Height != 32 {
+		t.Fatalf("expected 48x32 image, got %dx%d", extracted[0].Width, extracted[0].Height)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(extracted[0].Data))
+	if err != nil || cfg.Width != 48 || cfg.Height != 32 {
+		t.Fatalf("reopened extracted image invalid: cfg=%+v err=%v", cfg, err)
 	}
 }

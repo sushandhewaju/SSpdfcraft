@@ -7,6 +7,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"path/filepath"
 	"sort"
@@ -153,10 +157,20 @@ func ExtractImages(ctx context.Context, data []byte) ([]ExtractedImage, error) {
 		}
 	}
 
+	var metaPages []map[int]model.Image
+	var metaLoaded bool
+
 	var result []ExtractedImage
 	idx := 0
 	for pageIdx, pageImgs := range rawPages {
-		for _, img := range pageImgs {
+		objNrs := make([]int, 0, len(pageImgs))
+		for objNr := range pageImgs {
+			objNrs = append(objNrs, objNr)
+		}
+		sort.Ints(objNrs)
+
+		for _, objNr := range objNrs {
+			img := pageImgs[objNr]
 			if img.Reader == nil {
 				continue
 			}
@@ -166,6 +180,31 @@ func ExtractImages(ctx context.Context, data []byte) ([]ExtractedImage, error) {
 			}
 			idx++
 			ext := strings.ToLower(strings.TrimPrefix(img.FileType, "."))
+			width, height := img.Width, img.Height
+			if cfg, fmtName, decErr := image.DecodeConfig(bytes.NewReader(b)); decErr == nil {
+				if cfg.Width > 0 && cfg.Height > 0 {
+					width = cfg.Width
+					height = cfg.Height
+				}
+				if ext == "" && fmtName != "" {
+					ext = strings.ToLower(fmtName)
+				}
+			}
+			if width <= 0 || height <= 0 {
+				if !metaLoaded {
+					metaLoaded = true
+					metaPages, _ = api.Images(ctx, bytes.NewReader(data), nil, conf)
+				}
+				if pageIdx < len(metaPages) {
+					if m, ok := metaPages[pageIdx][objNr]; ok && m.Width > 0 && m.Height > 0 {
+						width = m.Width
+						height = m.Height
+					}
+				}
+			}
+			if ext == "jpeg" {
+				ext = "jpg"
+			}
 			if ext == "" {
 				ext = "png"
 			}
@@ -177,8 +216,8 @@ func ExtractImages(ctx context.Context, data []byte) ([]ExtractedImage, error) {
 			result = append(result, ExtractedImage{
 				Filename: name,
 				Page:     pageNr,
-				Width:    img.Width,
-				Height:   img.Height,
+				Width:    width,
+				Height:   height,
 				FileType: ext,
 				Size:     len(b),
 				Data:     b,
