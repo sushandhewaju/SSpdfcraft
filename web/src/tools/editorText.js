@@ -1,3 +1,4 @@
+import { degrees } from 'pdf-lib';
 import { hexToRgb } from '../utils/pdfEngine.js';
 import {
   getFontSet,
@@ -11,6 +12,8 @@ export const TEXT_LINE_HEIGHT = 1.25;
 export const TEXT_PAD_X = 2; // PDF points
 export const TEXT_PAD_Y = 2; // PDF points
 export const TEXT_PLACEHOLDER = 'Type here…';
+
+const ROTATE_HANDLE_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
 
 const FONT_CSS_MAP = {
   Helvetica: '"SSNotoSans", "SSNotoSansDevanagari", "Liberation Sans", "Nimbus Sans", Helvetica, Arial, sans-serif',
@@ -28,7 +31,18 @@ export function getBaselineOffset(fontFamily, fontSize) {
   return (halfLeading + emAscent) * fontSize;
 }
 
-export function createTextObject({ id, page, x, y, fontFamily, fontSize, color, bold, italic }) {
+export function createTextObject({
+  id,
+  page,
+  x,
+  y,
+  fontFamily,
+  fontSize,
+  color,
+  bold,
+  italic,
+  rotation = 0,
+}) {
   return {
     id,
     page,
@@ -41,6 +55,7 @@ export function createTextObject({ id, page, x, y, fontFamily, fontSize, color, 
     color,
     bold: !!bold,
     italic: !!italic,
+    rotation: Number(rotation || 0),
   };
 }
 
@@ -62,11 +77,18 @@ export function applyTextStylesToElement(editorEl, obj, scale) {
  * Updates an already-mounted text object's DOM styles in place across the stage.
  */
 export function updateTextObjectStylesInPlace(stageEl, obj, scale) {
-  const editorEl = stageEl.querySelector(
-    `.ed-obj-text-wrap[data-obj-id="${obj.id}"] .ed-obj-text-editor`
-  );
-  if (editorEl) {
+  const wrapEl = stageEl.querySelector(`.ed-obj-text-wrap[data-obj-id="${obj.id}"]`);
+  const editorEl = wrapEl?.querySelector('.ed-obj-text-editor');
+  if (wrapEl && editorEl) {
     applyTextStylesToElement(editorEl, obj, scale);
+    wrapEl.style.left = `${obj.x * scale}px`;
+    wrapEl.style.top = `${obj.y * scale}px`;
+    const rot = Number(obj.rotation || 0);
+    wrapEl.style.transform = rot ? `rotate(${rot}deg)` : '';
+    if (wrapEl.offsetWidth > 0 && wrapEl.offsetHeight > 0) {
+      obj.boxW = wrapEl.offsetWidth / scale;
+      obj.boxH = wrapEl.offsetHeight / scale;
+    }
     return true;
   }
   return false;
@@ -105,10 +127,10 @@ function placeCaretAtEnd(el) {
 /**
  * Builds the DOM element for a text object with:
  * - Outer wrapper (.ed-obj.ed-obj-text-wrap) handling selection & drag when not editing
- * - Inner editable (.ed-obj-text-editor) separate from sibling controls (.ed-obj-del)
+ * - Inner editable (.ed-obj-text-editor) separate from sibling controls (.ed-obj-del, .ed-obj-rotate)
  * - CSS placeholder when empty
- * - Double-click to edit, Esc or outside click to finish, empty box auto-removal
- * - Plain-text paste and undoable typing
+ * - Double-click (or touch/pen double-tap or toolbar Edit) to edit, Esc or outside tap/click to finish
+ * - Empty box auto-removal, plain-text paste, undoable typing, and Pointer Events for mouse/touch/pen
  */
 export function createTextObjectElement({
   obj,
@@ -121,6 +143,8 @@ export function createTextObjectElement({
   onDelete,
   onRemoveEmpty,
   onStartDrag,
+  onStartRotate,
+  onTextMutated,
 }) {
   const wrap = document.createElement('div');
   wrap.className = `ed-obj ed-obj-text-wrap ${isSelected ? 'selected' : ''}`;
@@ -128,6 +152,11 @@ export function createTextObjectElement({
   wrap.dataset.objType = 'text';
   wrap.style.left = `${obj.x * scale}px`;
   wrap.style.top = `${obj.y * scale}px`;
+  const rot = Number(obj.rotation || 0);
+  wrap.style.transformOrigin = 'center center';
+  if (rot) {
+    wrap.style.transform = `rotate(${rot}deg)`;
+  }
 
   const editor = document.createElement('div');
   editor.className = 'ed-obj-text-editor';
@@ -139,29 +168,53 @@ export function createTextObjectElement({
     editor.textContent = obj.text;
   }
 
+  const syncMeasuredBox = () => {
+    if (wrap.offsetWidth > 0 && wrap.offsetHeight > 0) {
+      obj.boxW = wrap.offsetWidth / scale;
+      obj.boxH = wrap.offsetHeight / scale;
+    }
+  };
+
   // Delete button lives OUTSIDE the contenteditable element so "×" is never saved
   const delBtn = document.createElement('button');
   delBtn.className = 'ed-obj-del';
   delBtn.type = 'button';
+  delBtn.title = 'Delete';
   delBtn.textContent = '×';
-  delBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+  delBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   delBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     onDelete(obj.id);
   });
 
+  // Rotation handle lives OUTSIDE the contenteditable element (SVG only, empty textContent)
+  const rotBtn = document.createElement('div');
+  rotBtn.className = 'ed-obj-rotate';
+  rotBtn.title = 'Drag to rotate (Shift snaps 15°)';
+  rotBtn.innerHTML = ROTATE_HANDLE_SVG;
+  rotBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    onSelect(obj.id);
+    onStartRotate?.(e, wrap, obj);
+  });
+
   wrap.appendChild(editor);
+  wrap.appendChild(rotBtn);
   wrap.appendChild(delBtn);
 
   let isEditing = false;
   let editStartSnapshot = null;
   let pushedUndoForEdit = false;
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
 
-  const onOutsideMouseDown = (e) => {
+  const onOutsidePointerDown = (e) => {
     if (!isEditing) return;
-    // Allow clicking inside this box or inside the property bar without exiting edit mode
+    // Allow interacting inside this box, the property bar, or the floating toolbar without exiting edit mode
     if (wrap.contains(e.target)) return;
-    if (e.target.closest?.('#ed-propbar')) return;
+    if (e.target.closest?.('#ed-propbar') || e.target.closest?.('.ed-floating-toolbar')) return;
     finishEditing();
   };
 
@@ -184,24 +237,32 @@ export function createTextObjectElement({
     onSelect(obj.id);
     editor.focus();
     placeCaretAtEnd(editor);
-    document.addEventListener('mousedown', onOutsideMouseDown, true);
+    document.addEventListener('pointerdown', onOutsidePointerDown, true);
     document.addEventListener('keydown', onEditKeyDown, true);
+    onTextMutated?.(obj);
   };
 
   const finishEditing = () => {
     if (!isEditing) return;
     isEditing = false;
-    document.removeEventListener('mousedown', onOutsideMouseDown, true);
+    document.removeEventListener('pointerdown', onOutsidePointerDown, true);
     document.removeEventListener('keydown', onEditKeyDown, true);
     wrap.classList.remove('editing');
     editor.contentEditable = 'false';
     editor.blur();
 
     obj.text = readPlainTextFromEditable(editor);
+    syncMeasuredBox();
     if (!obj.text.trim()) {
       onRemoveEmpty(obj.id);
+    } else {
+      onTextMutated?.(obj);
     }
   };
+
+  wrap.__enterEditing = enterEditing;
+  wrap.__finishEditing = finishEditing;
+  wrap.__isEditing = () => isEditing;
 
   // Plain-text input sync + undo snapshot on first keystroke in edit session
   const handleTextMutation = () => {
@@ -211,10 +272,11 @@ export function createTextObjectElement({
     }
     const val = readPlainTextFromEditable(editor);
     obj.text = val;
-    // Ensure :empty CSS placeholder returns if user cleared all text
     if (val === '' && editor.innerHTML !== '') {
       editor.innerHTML = '';
     }
+    syncMeasuredBox();
+    onTextMutated?.(obj);
   };
 
   editor.addEventListener('input', handleTextMutation);
@@ -235,17 +297,34 @@ export function createTextObjectElement({
     }
   });
 
-  // When editing, stop mousedown from starting a box drag so dragging selects words
-  editor.addEventListener('mousedown', (e) => {
+  // When editing, stop pointerdown from starting a box drag so dragging selects words
+  editor.addEventListener('pointerdown', (e) => {
     if (isEditing) {
       e.stopPropagation();
     }
   });
 
-  // Single click selects & drags (when not editing)
-  wrap.addEventListener('mousedown', (e) => {
-    if (e.target === delBtn) return;
+  // Single pointerdown selects & drags (when not editing); double-tap on touch/pen enters editing
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target === delBtn || delBtn.contains(e.target)) return;
+    if (e.target === rotBtn || rotBtn.contains(e.target)) return;
     if (isEditing) return;
+
+    if (e.pointerType && e.pointerType !== 'mouse') {
+      const now = Date.now();
+      if (now - lastTapTime < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 20) {
+        e.stopPropagation();
+        e.preventDefault();
+        lastTapTime = 0;
+        enterEditing();
+        return;
+      }
+      lastTapTime = now;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
+    }
+
     e.stopPropagation();
     onSelect(obj.id);
     onStartDrag(e, wrap, obj);
@@ -253,10 +332,13 @@ export function createTextObjectElement({
 
   // Double-click enters edit mode
   wrap.addEventListener('dblclick', (e) => {
-    if (e.target === delBtn) return;
+    if (e.target === delBtn || delBtn.contains(e.target)) return;
+    if (e.target === rotBtn || rotBtn.contains(e.target)) return;
     e.stopPropagation();
     enterEditing();
   });
+
+  requestAnimationFrame(syncMeasuredBox);
 
   if (startEditing) {
     setTimeout(() => {
@@ -271,7 +353,8 @@ export function createTextObjectElement({
 
 /**
  * Draws a text object onto a pdf-lib page using the shared font helper and metrics
- * (TEXT_PAD_X, TEXT_PAD_Y, TEXT_LINE_HEIGHT, getBaselineOffset) so preview matches export.
+ * (TEXT_PAD_X, TEXT_PAD_Y, TEXT_LINE_HEIGHT, getBaselineOffset) so preview matches export,
+ * including rotation around the box center.
  * Never silently drops or replaces characters with '?'; returns any unsupported characters.
  */
 export async function drawTextObjectToPdfPage({ outDoc, page, obj, dim }) {
@@ -286,8 +369,42 @@ export async function drawTextObjectToPdfPage({ outDoc, page, obj, dim }) {
   const lineStep = fontSize * TEXT_LINE_HEIGHT;
   const baselineOffset = getBaselineOffset(obj.fontFamily, fontSize);
   const color = hexToRgb(obj.color);
-  const baseX = (obj.x + TEXT_PAD_X) * sx;
-  const firstLineY = pH - (obj.y + TEXT_PAD_Y) * sy - baselineOffset;
+  const rot = Number(obj.rotation || 0);
+  const hasRotation = Math.abs(rot) >= 0.01;
+
+  let baseX = (obj.x + TEXT_PAD_X) * sx;
+  let firstLineY = pH - (obj.y + TEXT_PAD_Y) * sy - baselineOffset;
+  let pdfAngleDeg = 0;
+
+  // Compute center-rotated anchor when rotated
+  let cxPdf = 0;
+  let cyPdf = 0;
+  let dxPdf = 0;
+  let dyPdf = 0;
+  let cos = 1;
+  let sin = 0;
+
+  if (hasRotation) {
+    const linesArr = text.split('\n');
+    const fallbackH = linesArr.length * obj.fontSize * TEXT_LINE_HEIGHT + TEXT_PAD_Y * 2;
+    const maxChars = linesArr.reduce((m, l) => Math.max(m, l.length), 1);
+    const fallbackW = maxChars * obj.fontSize * 0.54 + TEXT_PAD_X * 2;
+    const boxW = (obj.boxW || fallbackW) * sx;
+    const boxH = (obj.boxH || fallbackH) * sy;
+
+    cxPdf = obj.x * sx + boxW / 2;
+    cyPdf = pH - (obj.y * sy + boxH / 2);
+    dxPdf = TEXT_PAD_X * sx - boxW / 2;
+    dyPdf = boxH / 2 - (TEXT_PAD_Y * sy + baselineOffset);
+
+    pdfAngleDeg = -rot;
+    const theta = (pdfAngleDeg * Math.PI) / 180;
+    cos = Math.cos(theta);
+    sin = Math.sin(theta);
+
+    baseX = cxPdf + dxPdf * cos - dyPdf * sin;
+    firstLineY = cyPdf + dxPdf * sin + dyPdf * cos;
+  }
 
   const needsSpecialStandardStyle =
     (obj.fontFamily === 'Times' || obj.fontFamily === 'Courier' || obj.italic) &&
@@ -302,13 +419,27 @@ export async function drawTextObjectToPdfPage({ outDoc, page, obj, dim }) {
     const lines = text.split('\n');
     lines.forEach((line, idx) => {
       if (!line) return;
-      page.drawText(line, {
-        x: baseX,
-        y: firstLineY - idx * lineStep,
-        size: fontSize,
-        font: stdFont,
-        color,
-      });
+      if (!hasRotation) {
+        page.drawText(line, {
+          x: baseX,
+          y: firstLineY - idx * lineStep,
+          size: fontSize,
+          font: stdFont,
+          color,
+        });
+      } else {
+        const lineDy = dyPdf - idx * lineStep;
+        const lx = cxPdf + dxPdf * cos - lineDy * sin;
+        const ly = cyPdf + dxPdf * sin + lineDy * cos;
+        page.drawText(line, {
+          x: lx,
+          y: ly,
+          size: fontSize,
+          font: stdFont,
+          color,
+          rotate: degrees(pdfAngleDeg),
+        });
+      }
     });
     return { missingChars: [] };
   }
@@ -319,6 +450,7 @@ export async function drawTextObjectToPdfPage({ outDoc, page, obj, dim }) {
     y: firstLineY,
     size: fontSize,
     color,
+    angle: pdfAngleDeg,
     lineHeight: TEXT_LINE_HEIGHT,
     align: 'left',
     verticalAlign: 'baseline',

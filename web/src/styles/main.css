@@ -1082,41 +1082,79 @@ button, input, select, textarea {
 .editor-toolbar {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 8px 16px;
+  padding: 6px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.editor-toolbar .btn-sm {
+  padding: 5px 9px;
+  font-size: 12px;
 }
 
 .editor-tool-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-wrap: wrap;
+}
+
+.editor-filename {
+  font-weight: 700;
+  font-size: 12px;
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  margin: 0 2px;
+}
+
+.editor-zoom-label {
+  font-size: 12px;
+  font-weight: 700;
+  min-width: 40px;
+  text-align: center;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ed-fit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ed-fit-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
 }
 
 .editor-divider {
   width: 1px;
-  height: 24px;
+  height: 20px;
   background: var(--border);
-  margin: 0 5px;
+  margin: 0 3px;
 }
 
 .ed-tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 4px;
+  padding: 5px 7px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.12s;
+  white-space: nowrap;
 }
 
 .ed-tool-btn:hover {
@@ -1136,9 +1174,9 @@ button, input, select, textarea {
   padding: 6px 16px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  min-height: 40px;
+  min-height: 38px;
   font-size: 12.5px;
 }
 
@@ -1158,6 +1196,7 @@ button, input, select, textarea {
   border-radius: 5px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
+  color: var(--text);
   font-size: 12.5px;
 }
 
@@ -1197,12 +1236,19 @@ button, input, select, textarea {
   background: var(--surface-subtle);
   cursor: pointer;
   text-align: center;
-  transition: border-color 0.15s;
+  transition: border-color 0.15s, background 0.15s;
 }
 
 .editor-side-thumb.active {
   border-color: var(--primary);
   background: var(--primary-soft);
+}
+
+.editor-thumb-holder {
+  width: 100%;
+  background: #ffffff;
+  border-radius: 3px;
+  overflow: hidden;
 }
 
 .editor-side-thumb canvas {
@@ -1229,6 +1275,7 @@ button, input, select, textarea {
   flex-direction: column;
   align-items: center;
   gap: 24px;
+  touch-action: pan-x pan-y;
 }
 
 [data-theme="dark"] .editor-stage {
@@ -1240,6 +1287,20 @@ button, input, select, textarea {
   background: #ffffff;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
   flex-shrink: 0;
+}
+
+.editor-page-wrap.is-placeholder::before {
+  content: attr(data-page-label);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: #94a3b8;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  pointer-events: none;
 }
 
 .editor-pdf-canvas {
@@ -1256,7 +1317,48 @@ button, input, select, textarea {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  overflow: visible;
+  z-index: 10;
+}
+
+.editor-guides-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   overflow: hidden;
+  z-index: 22;
+}
+
+.editor-ui-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 30;
+}
+
+.ed-align-guide {
+  position: absolute;
+  pointer-events: none;
+  background: #0d9488;
+  box-shadow: 0 0 0 0.5px rgba(20, 184, 166, 0.38);
+}
+
+.ed-align-guide.is-center {
+  background: #e11d48;
+  box-shadow: 0 0 0 0.5px rgba(225, 29, 72, 0.35);
+}
+
+.ed-align-guide-v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.ed-align-guide-h {
+  left: 0;
+  right: 0;
+  height: 1px;
 }
 
 .ed-obj {
@@ -1264,6 +1366,7 @@ button, input, select, textarea {
   pointer-events: auto;
   cursor: move;
   user-select: none;
+  touch-action: none;
 }
 
 .ed-obj.selected {
@@ -1274,12 +1377,14 @@ button, input, select, textarea {
 .ed-obj-text-wrap {
   cursor: move;
   user-select: none;
+  touch-action: none;
 }
 
 .ed-obj-text-wrap.editing {
   cursor: text;
   user-select: text;
-  background: rgba(255, 255, 255, 0.88);
+  touch-action: auto;
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .ed-obj-text-editor {
@@ -1297,17 +1402,62 @@ button, input, select, textarea {
   pointer-events: none;
 }
 
+.ed-obj-rotate {
+  position: absolute;
+  top: -28px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--primary);
+  border: 1.5px solid var(--primary);
+  box-shadow: 0 2px 6px rgba(15, 23, 20, 0.18);
+  cursor: grab;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.ed-obj-rotate:active {
+  cursor: grabbing;
+}
+
+.ed-obj-rotate::after {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 1.5px;
+  height: 7px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.ed-obj.selected .ed-obj-rotate {
+  display: flex;
+}
+
+.ed-obj-text-wrap.editing .ed-obj-rotate {
+  display: none;
+}
+
 .ed-obj-resize {
   position: absolute;
-  right: -6px;
-  bottom: -6px;
-  width: 12px;
-  height: 12px;
+  right: -7px;
+  bottom: -7px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   background: var(--primary);
   border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
   cursor: nwse-resize;
   display: none;
+  touch-action: none;
 }
 
 .ed-obj.selected .ed-obj-resize {
@@ -1321,7 +1471,7 @@ button, input, select, textarea {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  border: none;
+  border: 1.5px solid #fff;
   background: var(--danger);
   color: #fff;
   font-size: 12px;
@@ -1330,10 +1480,109 @@ button, input, select, textarea {
   display: none;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  touch-action: none;
 }
 
 .ed-obj.selected .ed-obj-del {
   display: flex;
+}
+
+/* Floating Contextual Toolbar beside selected object */
+.ed-floating-toolbar {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(15, 23, 20, 0.16), 0 2px 6px rgba(15, 23, 20, 0.08);
+  backdrop-filter: blur(8px);
+  color: var(--text);
+  white-space: nowrap;
+  user-select: none;
+  z-index: 40;
+}
+
+[data-theme="dark"] .ed-floating-toolbar {
+  background: rgba(24, 32, 30, 0.97);
+  border-color: #3d524d;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.ft-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.ft-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ft-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.ft-angle-btn {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  min-width: 36px;
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+
+.ft-btn-danger {
+  color: var(--danger);
+}
+
+.ft-btn-danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ft-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ft-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.ft-color {
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  cursor: pointer;
 }
 
 .editor-form-panel {

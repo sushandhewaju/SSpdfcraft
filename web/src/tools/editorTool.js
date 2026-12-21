@@ -1,4 +1,4 @@
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, degrees } from 'pdf-lib';
 import {
   loadPdfJs,
   preparePdfBytes,
@@ -23,6 +23,55 @@ import {
 import { warnUnsupportedChars } from '../utils/pdfFonts.js';
 
 const SAVED_SIGS_KEY = 'sspdfcraft_saved_signatures_v1';
+const SNAP_TOLERANCE_PX = 6;
+const PAGE_MARGIN_GUIDE_PT = 48;
+
+const FT_ICONS = {
+  edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
+  rotCcw: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`,
+  rotCw: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
+  duplicate: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/><line x1="14.5" y1="11.5" x2="14.5" y2="17.5"/><line x1="11.5" y1="14.5" x2="17.5" y2="14.5"/></svg>`,
+  copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  paste: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>`,
+  trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
+  fitWidth: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="5" x2="3" y2="19"/><line x1="21" y1="5" x2="21" y2="19"/></svg>`,
+  rotateHandle: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
+};
+
+function normalizeAngle(deg) {
+  let a = ((Number(deg) || 0) % 360 + 360) % 360;
+  if (a > 180) a -= 360;
+  return Math.round(a);
+}
+
+function computeRotatedPdfBox(xPt, yPt, wPt, hPt, rotDeg, sx, sy, pH) {
+  const W = wPt * sx;
+  const H = hPt * sy;
+  const rot = Number(rotDeg || 0);
+  if (Math.abs(rot) < 0.01) {
+    return {
+      x: xPt * sx,
+      y: pH - yPt * sy - H,
+      width: W,
+      height: H,
+      rotateOpt: undefined,
+    };
+  }
+  const cx = (xPt + wPt / 2) * sx;
+  const cy = pH - (yPt + hPt / 2) * sy;
+  const theta = (-rot * Math.PI) / 180;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  const blX = cx + (-W / 2) * cos - (-H / 2) * sin;
+  const blY = cy + (-W / 2) * sin + (-H / 2) * cos;
+  return {
+    x: blX,
+    y: blY,
+    width: W,
+    height: H,
+    rotateOpt: degrees(-rot),
+  };
+}
 
 function loadSavedSignatures() {
   try {
@@ -121,10 +170,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   const state = {
     tool: mode === 'sign' ? 'sign' : 'text',
     scale: 1.25,
+    fitMode: null, // null | 'width'
     numPages: pdfJsDoc.numPages,
     currentPage: 1,
-    objects: [], // { id, page, type, x, y, w, h, ... } normalized to unscaled PDF points (top-left origin!)
+    objects: [], // { id, page, type, x, y, w, h, rotation, ... } normalized to unscaled PDF points (top-left origin)
     selectedId: null,
+    clipboardObj: null,
+    pasteCount: 0,
     undoStack: [],
     redoStack: [],
     // Active tool defaults
@@ -141,12 +193,15 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     shapeKind: 'rect',
     stampText: 'APPROVED',
     pendingImageDataUrl: null,
-    pageDims: {}, // pageNum -> { widthPt, heightPt }
+    pageDims: {}, // pageNum -> { widthPt, heightPt, exact }
     formValues: Object.fromEntries(formFields.map((f) => [f.name, f.value])),
   };
 
   let nextObjId = 1;
-  const pageViews = new Map(); // pageNum -> { wrap, pdfCanvas, drawCanvas, objLayer, widthPt, heightPt }
+  let lastNudgeObjId = null;
+  let lastNudgeTime = 0;
+  let zoomRenderTimer = null;
+  const pageViews = new Map(); // pageNum -> { wrap, pdfCanvas, drawCanvas, objLayer, guidesLayer, uiLayer, widthPt, heightPt, isVisible, renderedScale, renderingPromise, needsRerender }
 
   const snapshot = () => {
     state.undoStack.push(JSON.stringify(state.objects));
@@ -159,28 +214,29 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       <div class="editor-toolbar">
         <div class="editor-tool-group">
           <button class="btn btn-secondary btn-sm" id="ed-exit-btn" title="Back to All Tools">${ICONS.back} Tools</button>
-          <span style="font-weight:700;font-size:13px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(filename)}">${escapeHtml(filename)}</span>
+          <span class="editor-filename" title="${escapeHtml(filename)}">${escapeHtml(filename)}</span>
           <span class="editor-divider"></span>
 
-          <button class="ed-tool-btn" data-ed-tool="select" title="Select & Move (V)">Select</button>
-          <button class="ed-tool-btn" data-ed-tool="text" title="Add Text (T)">Text</button>
+          <button class="ed-tool-btn" data-ed-tool="select" title="Select & Move">Select</button>
+          <button class="ed-tool-btn" data-ed-tool="text" title="Add Text">Text</button>
           <button class="ed-tool-btn" data-ed-tool="whiteout" title="Whiteout (cover-only — does not remove underlying text)">Whiteout (Cover)</button>
           <button class="ed-tool-btn" data-ed-tool="redact" title="Permanently redact — rasterizes redacted pages and removes underlying text">Redact</button>
-          <button class="ed-tool-btn" data-ed-tool="highlight" title="Highlight Area (H)">Highlight</button>
-          <button class="ed-tool-btn" data-ed-tool="draw" title="Freehand Pen (P)">Draw</button>
+          <button class="ed-tool-btn" data-ed-tool="highlight" title="Highlight Area">Highlight</button>
+          <button class="ed-tool-btn" data-ed-tool="draw" title="Freehand Pen">Draw</button>
           <button class="ed-tool-btn" data-ed-tool="shape" title="Shapes: Rect, Circle, Line, Arrow">Shapes</button>
-          <button class="ed-tool-btn" data-ed-tool="sign" title="Add Signature / Initials (S)">Sign</button>
-          <button class="ed-tool-btn" data-ed-tool="image" title="Insert Image / Logo (I)">Image</button>
+          <button class="ed-tool-btn" data-ed-tool="sign" title="Add Signature / Initials">Sign</button>
+          <button class="ed-tool-btn" data-ed-tool="image" title="Insert Image / Logo">Image</button>
           <button class="ed-tool-btn" data-ed-tool="stamp" title="Stamps, Checkmarks, Dates">Stamp</button>
         </div>
 
-        <div class="editor-tool-group">
+        <div class="editor-tool-group editor-right-controls">
           <button class="btn btn-ghost btn-sm" id="ed-undo-btn" title="Undo (Ctrl+Z)">Undo</button>
           <button class="btn btn-ghost btn-sm" id="ed-redo-btn" title="Redo (Ctrl+Y)">Redo</button>
           <span class="editor-divider"></span>
-          <button class="btn btn-secondary btn-sm" id="ed-zoom-out" title="Zoom Out">&minus;</button>
-          <span id="ed-zoom-label" style="font-size:12.5px;font-weight:700;min-width:44px;text-align:center;">125%</span>
-          <button class="btn btn-secondary btn-sm" id="ed-zoom-in" title="Zoom In">+</button>
+          <button class="btn btn-secondary btn-sm" id="ed-zoom-out" title="Zoom Out (Ctrl+Scroll)">&minus;</button>
+          <span id="ed-zoom-label" class="editor-zoom-label" title="Current Zoom (Ctrl+Scroll to zoom)">125%</span>
+          <button class="btn btn-secondary btn-sm" id="ed-zoom-in" title="Zoom In (Ctrl+Scroll)">+</button>
+          <button class="btn btn-secondary btn-sm ed-fit-btn" id="ed-fit-width" title="Fit Page to Viewport Width">${FT_ICONS.fitWidth}<span>Fit Width</span></button>
           <span class="editor-divider"></span>
           <button class="btn btn-primary btn-sm" id="ed-apply-btn">${ICONS.download} Apply &amp; Save PDF</button>
         </div>
@@ -201,6 +257,20 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   const sidebar = root.querySelector('#ed-sidebar');
   const stage = root.querySelector('#ed-stage');
   const imgInput = root.querySelector('#ed-img-input');
+  const zoomLabelEl = root.querySelector('#ed-zoom-label');
+  const fitWidthBtn = root.querySelector('#ed-fit-width');
+
+  let pageObserver = null;
+  let thumbObserver = null;
+  let stageResizeObserver = null;
+
+  function cleanupObserversAndListeners() {
+    if (zoomRenderTimer) clearTimeout(zoomRenderTimer);
+    pageObserver?.disconnect();
+    thumbObserver?.disconnect();
+    stageResizeObserver?.disconnect();
+    window.removeEventListener('keydown', onKeyDown);
+  }
 
   // Render Form Fields panel if AcroForm exists
   if (formFields.length > 0) {
@@ -259,14 +329,354 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       stamp: 'copy',
     };
     const cur = cursorMap[state.tool] || 'default';
+    const isSelect = state.tool === 'select';
     for (const pv of pageViews.values()) {
       pv.drawCanvas.style.cursor = cur;
-      pv.drawCanvas.style.pointerEvents = state.tool === 'select' ? 'none' : 'auto';
+      pv.drawCanvas.style.pointerEvents = isSelect ? 'none' : 'auto';
+      pv.drawCanvas.style.touchAction = isSelect ? 'auto' : 'none';
     }
   }
 
+  function getObjectSizePt(obj, el = null) {
+    if (typeof obj.w === 'number' && typeof obj.h === 'number') {
+      return { w: obj.w, h: obj.h };
+    }
+    const pv = pageViews.get(obj.page);
+    const node = el || pv?.objLayer.querySelector(`.ed-obj[data-obj-id="${obj.id}"]`);
+    if (node && node.offsetWidth > 0 && node.offsetHeight > 0) {
+      const w = node.offsetWidth / state.scale;
+      const h = node.offsetHeight / state.scale;
+      obj.boxW = w;
+      obj.boxH = h;
+      return { w, h };
+    }
+    return { w: obj.boxW || 80, h: obj.boxH || 24 };
+  }
+
+  function getSelectedObject() {
+    if (state.selectedId == null) return null;
+    return state.objects.find((o) => o.id === state.selectedId) || null;
+  }
+
+  function getSelectedElement(sel = getSelectedObject()) {
+    if (!sel) return null;
+    const pv = pageViews.get(sel.page);
+    return pv?.objLayer.querySelector(`.ed-obj[data-obj-id="${sel.id}"]`) || null;
+  }
+
+  // ==========================================================================
+  // FLOATING CONTEXTUAL TOOLBAR BESIDE SELECTED OBJECT
+  // ==========================================================================
+  function clearAllFloatingToolbars() {
+    for (const pv of pageViews.values()) {
+      pv.uiLayer.innerHTML = '';
+    }
+  }
+
+  function positionFloatingToolbar() {
+    const sel = getSelectedObject();
+    if (!sel) return;
+    const pv = pageViews.get(sel.page);
+    const toolbar = pv?.uiLayer.querySelector('#ed-floating-toolbar');
+    const el = getSelectedElement(sel);
+    if (!pv || !toolbar || !el) return;
+
+    const wrapRect = pv.wrap.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (wrapRect.width === 0 || elRect.width === 0) return;
+
+    const relLeft = elRect.left - wrapRect.left;
+    const relTop = elRect.top - wrapRect.top;
+    const relRight = elRect.right - wrapRect.left;
+    const relBottom = elRect.bottom - wrapRect.top;
+    const centerX = (relLeft + relRight) / 2;
+
+    const tbW = toolbar.offsetWidth || 250;
+    const tbH = toolbar.offsetHeight || 36;
+
+    // Prefer placing cleanly above the object (clearing the 26px rotation handle);
+    // flip below if near top of page, or beside if object spans vertically.
+    let top = relTop - tbH - 32;
+    let placement = 'above';
+    if (top < 8) {
+      if (relBottom + tbH + 14 <= wrapRect.height - 6) {
+        top = relBottom + 12;
+        placement = 'below';
+      } else {
+        top = Math.max(8, Math.min(wrapRect.height - tbH - 8, relTop + 8));
+        placement = 'inside';
+      }
+    }
+
+    let left = Math.round(centerX - tbW / 2);
+    if (placement === 'inside' && relRight + tbW + 16 <= wrapRect.width) {
+      left = Math.round(relRight + 12);
+    } else {
+      left = Math.max(6, Math.min(Math.round(wrapRect.width - tbW - 6), left));
+    }
+
+    toolbar.style.left = `${left}px`;
+    toolbar.style.top = `${Math.round(top)}px`;
+  }
+
+  function updateFloatingAngleBadge() {
+    const sel = getSelectedObject();
+    if (!sel) return;
+    const pv = pageViews.get(sel.page);
+    const badge = pv?.uiLayer.querySelector('[data-ft-action="rot-reset"]');
+    if (badge) {
+      const deg = normalizeAngle(sel.rotation || 0);
+      badge.textContent = `${deg}°`;
+    }
+  }
+
+  function renderFloatingToolbar() {
+    clearAllFloatingToolbars();
+    const sel = getSelectedObject();
+    if (!sel) return;
+    const pv = pageViews.get(sel.page);
+    const el = getSelectedElement(sel);
+    if (!pv || !el) return;
+
+    const toolbar = document.createElement('div');
+    toolbar.id = 'ed-floating-toolbar';
+    toolbar.className = 'ed-floating-toolbar';
+    toolbar.setAttribute('role', 'toolbar');
+    toolbar.setAttribute('aria-label', 'Selected object actions');
+
+    const rotDeg = normalizeAngle(sel.rotation || 0);
+    let contextHtml = '';
+
+    if (sel.type === 'text') {
+      const isEditing = typeof el.__isEditing === 'function' && el.__isEditing();
+      contextHtml = `
+        ${!isEditing ? `<button type="button" class="ft-btn" data-ft-action="edit-text" title="Edit Text (Double-click)">${FT_ICONS.edit}<span>Edit</span></button>` : ''}
+        <button type="button" class="ft-btn" data-ft-action="size-dec" title="Decrease Font Size">&minus;</button>
+        <span class="ft-badge" data-ft-role="font-size">${Math.round(sel.fontSize)}pt</span>
+        <button type="button" class="ft-btn" data-ft-action="size-inc" title="Increase Font Size">+</button>
+        <button type="button" class="ft-btn ${sel.bold ? 'active' : ''}" data-ft-action="bold" title="Bold"><strong>B</strong></button>
+        <button type="button" class="ft-btn ${sel.italic ? 'active' : ''}" data-ft-action="italic" title="Italic"><em>I</em></button>
+        <input type="color" class="ft-color" data-ft-action="color" value="${sel.color || '#111816'}" title="Text Color" />
+        <span class="ft-divider"></span>
+      `;
+    } else if (sel.type === 'rect' || sel.type === 'redact') {
+      contextHtml = `
+        <input type="color" class="ft-color" data-ft-action="fill-color" value="${sel.fill || '#000000'}" title="Fill Color" />
+        <span class="ft-divider"></span>
+      `;
+    } else if (sel.type === 'stamp') {
+      contextHtml = `
+        <input type="color" class="ft-color" data-ft-action="stamp-color" value="${sel.color || '#059669'}" title="Stamp Color" />
+        <span class="ft-divider"></span>
+      `;
+    }
+
+    toolbar.innerHTML = `
+      ${contextHtml}
+      <button type="button" class="ft-btn" data-ft-action="rot-ccw" title="Rotate -15°">${FT_ICONS.rotCcw}</button>
+      <button type="button" class="ft-btn ft-angle-btn" data-ft-action="rot-reset" title="Current angle (click to reset to 0°)">${rotDeg}°</button>
+      <button type="button" class="ft-btn" data-ft-action="rot-cw" title="Rotate +15°">${FT_ICONS.rotCw}</button>
+      <span class="ft-divider"></span>
+      <button type="button" class="ft-btn" data-ft-action="duplicate" title="Duplicate (Ctrl+D)">${FT_ICONS.duplicate}</button>
+      <button type="button" class="ft-btn" data-ft-action="copy" title="Copy (Ctrl+C)">${FT_ICONS.copy}</button>
+      ${state.clipboardObj ? `<button type="button" class="ft-btn" data-ft-action="paste" title="Paste (Ctrl+V)">${FT_ICONS.paste}</button>` : ''}
+      <button type="button" class="ft-btn ft-btn-danger" data-ft-action="delete" title="Delete (Del)">${FT_ICONS.trash}</button>
+    `;
+
+    // Prevent clicks on toolbar buttons from stealing text editor selection or triggering canvas actions
+    toolbar.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.target.tagName !== 'INPUT') {
+        e.preventDefault();
+      }
+    });
+
+    toolbar.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const btn = e.target.closest('[data-ft-action]');
+      if (!btn || btn.tagName === 'INPUT') return;
+      const action = btn.dataset.ftAction;
+      if (action === 'edit-text') {
+        el.__enterEditing?.();
+        renderFloatingToolbar();
+      } else if (action === 'size-dec' || action === 'size-inc') {
+        snapshot();
+        const delta = action === 'size-inc' ? 2 : -2;
+        sel.fontSize = Math.max(6, Math.min(96, (sel.fontSize || 16) + delta));
+        state.fontSize = sel.fontSize;
+        updateTextObjectStylesInPlace(stage, sel, state.scale);
+        const badge = toolbar.querySelector('[data-ft-role="font-size"]');
+        if (badge) badge.textContent = `${Math.round(sel.fontSize)}pt`;
+        const pSize = propbar.querySelector('#p-size');
+        if (pSize) pSize.value = String(sel.fontSize);
+        positionFloatingToolbar();
+      } else if (action === 'bold') {
+        snapshot();
+        sel.bold = !sel.bold;
+        state.fontBold = sel.bold;
+        updateTextObjectStylesInPlace(stage, sel, state.scale);
+        btn.classList.toggle('active', sel.bold);
+        renderPropbar();
+        positionFloatingToolbar();
+      } else if (action === 'italic') {
+        snapshot();
+        sel.italic = !sel.italic;
+        state.fontItalic = sel.italic;
+        updateTextObjectStylesInPlace(stage, sel, state.scale);
+        btn.classList.toggle('active', sel.italic);
+        renderPropbar();
+        positionFloatingToolbar();
+      } else if (action === 'rot-ccw') {
+        rotateSelectedBy(-15);
+      } else if (action === 'rot-cw') {
+        rotateSelectedBy(15);
+      } else if (action === 'rot-reset') {
+        if ((sel.rotation || 0) !== 0) {
+          snapshot();
+          applyRotationInPlace(sel, 0);
+        }
+      } else if (action === 'duplicate') {
+        duplicateSelected();
+      } else if (action === 'copy') {
+        copySelected();
+      } else if (action === 'paste') {
+        pasteClipboard();
+      } else if (action === 'delete') {
+        deleteSelected();
+      }
+    });
+
+    const colorInput = toolbar.querySelector('input[type="color"]');
+    if (colorInput) {
+      let pushedColorSnap = false;
+      colorInput.addEventListener('input', (e) => {
+        if (!pushedColorSnap) {
+          pushedColorSnap = true;
+          snapshot();
+        }
+        const val = e.target.value;
+        if (sel.type === 'text') {
+          sel.color = val;
+          state.color = val;
+          updateTextObjectStylesInPlace(stage, sel, state.scale);
+          const pCol = propbar.querySelector('#p-color');
+          if (pCol) pCol.value = val;
+        } else if (sel.type === 'rect' || sel.type === 'redact') {
+          sel.fill = val;
+          el.style.background = val;
+          const pFill = propbar.querySelector('#p-redact-fill, #p-fill');
+          if (pFill) pFill.value = val;
+        } else if (sel.type === 'stamp') {
+          sel.color = val;
+          state.color = val;
+          el.style.color = val;
+          if (sel.bordered) el.style.borderColor = val;
+        }
+      });
+      colorInput.addEventListener('change', () => {
+        pushedColorSnap = false;
+      });
+    }
+
+    pv.uiLayer.appendChild(toolbar);
+    positionFloatingToolbar();
+  }
+
+  // ==========================================================================
+  // OBJECT ACTIONS: ROTATE, DUPLICATE, COPY, PASTE, NUDGE, DELETE
+  // ==========================================================================
+  function applyRotationInPlace(obj, angleDeg) {
+    const norm = normalizeAngle(angleDeg);
+    obj.rotation = norm;
+    const el = getSelectedElement(obj);
+    if (el) {
+      el.style.transformOrigin = 'center center';
+      el.style.transform = norm ? `rotate(${norm}deg)` : '';
+    }
+    updateFloatingAngleBadge();
+    positionFloatingToolbar();
+  }
+
+  function rotateSelectedBy(deltaDeg) {
+    const sel = getSelectedObject();
+    if (!sel) return;
+    snapshot();
+    applyRotationInPlace(sel, (sel.rotation || 0) + deltaDeg);
+  }
+
+  function cloneAndPlaceObject(sourceObj, targetPage, offsetX, offsetY) {
+    const copy = JSON.parse(JSON.stringify(sourceObj));
+    copy.id = nextObjId++;
+    copy.page = targetPage;
+    const dim = state.pageDims[targetPage] || { widthPt: 595, heightPt: 842 };
+    const { w, h } = getObjectSizePt(sourceObj);
+    const maxX = Math.max(0, dim.widthPt - Math.min(dim.widthPt * 0.8, w));
+    const maxY = Math.max(0, dim.heightPt - Math.min(dim.heightPt * 0.8, h));
+    copy.x = Math.max(0, Math.min(maxX, (sourceObj.x || 0) + offsetX));
+    copy.y = Math.max(0, Math.min(maxY, (sourceObj.y || 0) + offsetY));
+    return copy;
+  }
+
+  function duplicateSelected() {
+    const sel = getSelectedObject();
+    if (!sel) return;
+    snapshot();
+    const dup = cloneAndPlaceObject(sel, sel.page, 14, 14);
+    state.objects.push(dup);
+    state.selectedId = dup.id;
+    renderPageObjects(dup.page);
+    renderPropbar();
+  }
+
+  function copySelected() {
+    const sel = getSelectedObject();
+    if (!sel) return;
+    // Sync latest measured dimensions before cloning
+    getObjectSizePt(sel);
+    state.clipboardObj = JSON.parse(JSON.stringify(sel));
+    state.pasteCount = 0;
+    renderFloatingToolbar();
+    showToast('Copied object', 'info');
+  }
+
+  function pasteClipboard() {
+    if (!state.clipboardObj) return;
+    snapshot();
+    const targetPage = state.currentPage || state.clipboardObj.page || 1;
+    state.pasteCount += 1;
+    const offset = targetPage === state.clipboardObj.page ? 14 * state.pasteCount : 0;
+    const pasted = cloneAndPlaceObject(state.clipboardObj, targetPage, offset, offset);
+    state.objects.push(pasted);
+    state.selectedId = pasted.id;
+    state.tool = 'select';
+    renderPageObjects(targetPage);
+    updateToolButtons();
+  }
+
+  function nudgeSelected(dxPt, dyPt) {
+    const sel = getSelectedObject();
+    if (!sel) return;
+    const now = Date.now();
+    if (lastNudgeObjId !== sel.id || now - lastNudgeTime > 600) {
+      snapshot();
+    }
+    lastNudgeObjId = sel.id;
+    lastNudgeTime = now;
+
+    const el = getSelectedElement(sel);
+    const dim = state.pageDims[sel.page] || { widthPt: 595, heightPt: 842 };
+    const { w, h } = getObjectSizePt(sel, el);
+    sel.x = Math.max(0, Math.min(Math.max(0, dim.widthPt - w), sel.x + dxPt));
+    sel.y = Math.max(0, Math.min(Math.max(0, dim.heightPt - h), sel.y + dyPt));
+    if (el) {
+      el.style.left = `${sel.x * state.scale}px`;
+      el.style.top = `${sel.y * state.scale}px`;
+    }
+    positionFloatingToolbar();
+  }
+
   function renderPropbar() {
-    const sel = state.objects.find((o) => o.id === state.selectedId);
+    const sel = getSelectedObject();
     let html = '';
 
     if (state.tool === 'text' || sel?.type === 'text') {
@@ -291,7 +701,11 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         </span>
         <button class="btn btn-sm ${bold ? 'btn-primary' : 'btn-secondary'}" id="p-bold"><strong>B</strong></button>
         <button class="btn btn-sm ${italic ? 'btn-primary' : 'btn-secondary'}" id="p-italic"><em>I</em></button>
-        <span style="color:var(--text-muted);margin-left:auto;">Click anywhere on a page to place text</span>
+        <span style="color:var(--text-muted);margin-left:auto;">${
+          sel?.type === 'text'
+            ? 'Drag to align • Arrow keys nudge (Shift 10pt) • Double-click to edit'
+            : 'Click or tap anywhere on a page to place text'
+        }</span>
       `;
     } else if (state.tool === 'whiteout') {
       html = `
@@ -329,7 +743,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <span class="prop-item"><label>Thickness</label>
           <input class="prop-input" id="p-stroke" type="number" min="1" max="20" step="0.5" value="${state.strokeWidth}" style="width:62px;" />
         </span>
-        <span style="color:var(--text-muted);margin-left:auto;">Click &amp; drag on any page to draw freehand</span>
+        <span style="color:var(--text-muted);margin-left:auto;">Draw freehand with mouse, touch, or pen</span>
       `;
     } else if (state.tool === 'shape') {
       html = `
@@ -347,14 +761,14 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <span class="prop-item"><label>Width</label>
           <input class="prop-input" id="p-stroke" type="number" min="1" max="16" value="${state.strokeWidth}" style="width:58px;" />
         </span>
-        <span style="color:var(--text-muted);margin-left:auto;">Click &amp; drag on a page to draw shape</span>
+        <span style="color:var(--text-muted);margin-left:auto;">Drag on a page to draw shape</span>
       `;
     } else if (state.tool === 'sign') {
       html = `
         <button class="btn btn-primary btn-sm" id="p-open-sig-modal">+ Create / Choose Signature</button>
         <span style="color:var(--text-muted);">${
           state.pendingImageDataUrl
-            ? 'Signature ready — click anywhere on a page to place it!'
+            ? 'Signature ready — click or tap anywhere on a page to place it!'
             : 'Create or pick a signature, then click on the page to place it.'
         }</span>
       `;
@@ -363,7 +777,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <button class="btn btn-primary btn-sm" id="p-pick-img">Choose Image (PNG/JPG)</button>
         <span style="color:var(--text-muted);">${
           state.pendingImageDataUrl
-            ? 'Image loaded — click anywhere on a page to stamp it!'
+            ? 'Image loaded — click or tap anywhere on a page to stamp it!'
             : 'Choose an image or logo to insert onto any page.'
         }</span>
       `;
@@ -378,11 +792,11 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <span class="prop-item"><label>Color</label>
           <input class="prop-color" id="p-color" type="color" value="${state.color}" />
         </span>
-        <span style="color:var(--text-muted);margin-left:auto;">Click anywhere on a page to place stamp</span>
+        <span style="color:var(--text-muted);margin-left:auto;">Click or tap anywhere on a page to place stamp</span>
       `;
     } else {
       html = `
-        <span style="color:var(--text-secondary);">Select any added element to move, resize, edit, or press <strong>Delete</strong> to remove it.</span>
+        <span style="color:var(--text-secondary);">Select any element for quick actions • <strong>Arrows</strong> nudge • <strong>Ctrl+D</strong> duplicate • <strong>Ctrl+C/V</strong> copy/paste • <strong>Ctrl+Scroll</strong> zoom</span>
       `;
     }
 
@@ -399,6 +813,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         snapshot();
         sel.fontFamily = e.target.value;
         updateTextObjectStylesInPlace(stage, sel, state.scale);
+        positionFloatingToolbar();
       }
     });
     const applySizeChange = (e, recordSnapshot) => {
@@ -408,6 +823,10 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         if (recordSnapshot) snapshot();
         sel.fontSize = v;
         updateTextObjectStylesInPlace(stage, sel, state.scale);
+        const pv = pageViews.get(sel.page);
+        const badge = pv?.uiLayer.querySelector('[data-ft-role="font-size"]');
+        if (badge) badge.textContent = `${Math.round(v)}pt`;
+        positionFloatingToolbar();
       }
     };
     propbar.querySelector('#p-size')?.addEventListener('input', (e) => applySizeChange(e, false));
@@ -417,13 +836,16 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       if (sel?.type === 'text') {
         sel.color = e.target.value;
         updateTextObjectStylesInPlace(stage, sel, state.scale);
+        const pv = pageViews.get(sel.page);
+        const ftCol = pv?.uiLayer.querySelector('.ft-color');
+        if (ftCol) ftCol.value = e.target.value;
       } else if (sel) {
         sel.color = e.target.value;
         renderPageObjects(sel.page);
       }
     });
     const boldBtn = propbar.querySelector('#p-bold');
-    boldBtn?.addEventListener('mousedown', (e) => e.preventDefault());
+    boldBtn?.addEventListener('pointerdown', (e) => e.preventDefault());
     boldBtn?.addEventListener('click', () => {
       state.fontBold = !state.fontBold;
       if (sel?.type === 'text') {
@@ -431,12 +853,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         sel.bold = !sel.bold;
         updateTextObjectStylesInPlace(stage, sel, state.scale);
         boldBtn.className = `btn btn-sm ${sel.bold ? 'btn-primary' : 'btn-secondary'}`;
+        renderFloatingToolbar();
       } else {
         renderPropbar();
       }
     });
     const italicBtn = propbar.querySelector('#p-italic');
-    italicBtn?.addEventListener('mousedown', (e) => e.preventDefault());
+    italicBtn?.addEventListener('pointerdown', (e) => e.preventDefault());
     italicBtn?.addEventListener('click', () => {
       state.fontItalic = !state.fontItalic;
       if (sel?.type === 'text') {
@@ -444,6 +867,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         sel.italic = !sel.italic;
         updateTextObjectStylesInPlace(stage, sel, state.scale);
         italicBtn.className = `btn btn-sm ${sel.italic ? 'btn-primary' : 'btn-secondary'}`;
+        renderFloatingToolbar();
       } else {
         renderPropbar();
       }
@@ -485,19 +909,229 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     renderPropbar();
   }
 
-  // Render thumbnails in sidebar + all pages in stage
-  async function renderAllPages() {
+  // ==========================================================================
+  // VIRTUALIZED / VISIBLE-ONLY PAGE RENDERING + ZOOM + FIT-TO-WIDTH
+  // ==========================================================================
+  function syncPageWrapGeometry(p, pv) {
+    const cssW = Math.max(1, Math.floor(pv.widthPt * state.scale));
+    const cssH = Math.max(1, Math.floor(pv.heightPt * state.scale));
+    pv.wrap.style.width = `${cssW}px`;
+    pv.wrap.style.height = `${cssH}px`;
+    pv.drawCanvas.width = cssW;
+    pv.drawCanvas.height = cssH;
+    pv.drawCanvas.style.width = `${cssW}px`;
+    pv.drawCanvas.style.height = `${cssH}px`;
+    if (pv.pdfCanvas.width > 0) {
+      pv.pdfCanvas.style.width = `${cssW}px`;
+      pv.pdfCanvas.style.height = `${cssH}px`;
+    }
+  }
+
+  async function ensurePageRendered(p) {
+    const pv = pageViews.get(p);
+    if (!pv) return;
+    if (pv.renderedScale === state.scale && !pv.renderingPromise) return;
+    if (pv.renderingPromise) {
+      pv.needsRerender = true;
+      await pv.renderingPromise;
+      if (pv.renderedScale === state.scale) return;
+    }
+
+    pv.needsRerender = false;
+    pv.renderingPromise = (async () => {
+      const targetScale = state.scale;
+      const tmpCanvas = document.createElement('canvas');
+      const { page } = await renderPageToCanvas(pdfJsDoc, p, tmpCanvas, targetScale);
+      const baseVp = page.getViewport({ scale: 1 });
+
+      if (
+        !state.pageDims[p]?.exact ||
+        state.pageDims[p].widthPt !== baseVp.width ||
+        state.pageDims[p].heightPt !== baseVp.height
+      ) {
+        state.pageDims[p] = { widthPt: baseVp.width, heightPt: baseVp.height, exact: true };
+        pv.widthPt = baseVp.width;
+        pv.heightPt = baseVp.height;
+        syncPageWrapGeometry(p, pv);
+      }
+
+      const cssW = Math.max(1, Math.floor(pv.widthPt * state.scale));
+      const cssH = Math.max(1, Math.floor(pv.heightPt * state.scale));
+      pv.pdfCanvas.width = tmpCanvas.width;
+      pv.pdfCanvas.height = tmpCanvas.height;
+      pv.pdfCanvas.style.width = `${cssW}px`;
+      pv.pdfCanvas.style.height = `${cssH}px`;
+      const pctx = pv.pdfCanvas.getContext('2d');
+      pctx.drawImage(tmpCanvas, 0, 0);
+
+      pv.renderedScale = targetScale;
+      pv.wrap.dataset.rendered = 'true';
+      pv.wrap.classList.remove('is-placeholder');
+    })();
+
+    try {
+      await pv.renderingPromise;
+    } finally {
+      pv.renderingPromise = null;
+    }
+
+    if (pv.needsRerender && pv.isVisible && pv.renderedScale !== state.scale) {
+      await ensurePageRendered(p);
+    }
+  }
+
+  function evictFarOffscreenCanvases() {
+    for (const [p, pv] of pageViews.entries()) {
+      if (!pv.isVisible && pv.renderedScale > 0 && Math.abs(p - state.currentPage) > 4) {
+        pv.pdfCanvas.width = 0;
+        pv.pdfCanvas.height = 0;
+        pv.renderedScale = 0;
+        pv.wrap.dataset.rendered = 'false';
+        pv.wrap.classList.add('is-placeholder');
+      }
+    }
+  }
+
+  function setCurrentPageIndicator(pageNum) {
+    if (state.currentPage === pageNum) return;
+    state.currentPage = pageNum;
+    sidebar.querySelectorAll('.editor-side-thumb').forEach((el) => {
+      el.classList.toggle('active', Number(el.dataset.page) === pageNum);
+    });
+  }
+
+  async function renderVisiblePages() {
+    const tasks = [];
+    for (const [p, pv] of pageViews.entries()) {
+      if (pv.isVisible) {
+        tasks.push(ensurePageRendered(p));
+      }
+    }
+    if (tasks.length === 0 && pageViews.has(state.currentPage)) {
+      tasks.push(ensurePageRendered(state.currentPage));
+    }
+    await Promise.all(tasks);
+    evictFarOffscreenCanvases();
+  }
+
+  function updateZoomUI() {
+    if (zoomLabelEl) zoomLabelEl.textContent = `${Math.round(state.scale * 100)}%`;
+    if (fitWidthBtn) {
+      const isFit = state.fitMode === 'width';
+      fitWidthBtn.classList.toggle('active', isFit);
+      fitWidthBtn.setAttribute('aria-pressed', isFit ? 'true' : 'false');
+    }
+  }
+
+  function setZoomScale(nextScale, { fitMode = null, anchorClientX = null, anchorClientY = null, debounceRender = false } = {}) {
+    const clamped = Math.max(0.4, Math.min(3.0, +Number(nextScale).toFixed(3)));
+    const prevScale = state.scale;
+    state.fitMode = fitMode;
+
+    if (Math.abs(clamped - prevScale) < 0.001) {
+      updateZoomUI();
+      return;
+    }
+
+    const stageRect = stage.getBoundingClientRect();
+    const relX = anchorClientX != null ? anchorClientX - stageRect.left : stageRect.width / 2;
+    const relY = anchorClientY != null ? anchorClientY - stageRect.top : stageRect.height / 2;
+    const contentX = stage.scrollLeft + relX;
+    const contentY = stage.scrollTop + relY;
+    const ratio = clamped / prevScale;
+
+    state.scale = clamped;
+    updateZoomUI();
+
+    for (const [p, pv] of pageViews.entries()) {
+      syncPageWrapGeometry(p, pv);
+      if (state.objects.some((o) => o.page === p) || pv.uiLayer.childElementCount > 0) {
+        renderPageObjects(p);
+      }
+    }
+
+    stage.scrollLeft = Math.max(0, contentX * ratio - relX);
+    stage.scrollTop = Math.max(0, contentY * ratio - relY);
+
+    if (zoomRenderTimer) {
+      clearTimeout(zoomRenderTimer);
+      zoomRenderTimer = null;
+    }
+    if (debounceRender) {
+      zoomRenderTimer = setTimeout(() => {
+        zoomRenderTimer = null;
+        renderVisiblePages();
+      }, 95);
+    } else {
+      renderVisiblePages();
+    }
+  }
+
+  function applyFitToWidth() {
+    const stageStyle = getComputedStyle(stage);
+    const padX = (parseFloat(stageStyle.paddingLeft) || 24) + (parseFloat(stageStyle.paddingRight) || 24);
+    const availW = Math.max(220, stage.clientWidth - padX - 8);
+    const refW = state.pageDims[state.currentPage]?.widthPt || state.pageDims[1]?.widthPt || 595;
+    const target = availW / refW;
+    setZoomScale(target, { fitMode: 'width' });
+  }
+
+  async function initStagePages() {
     stage.innerHTML = '';
     pageViews.clear();
-    document.getElementById('ed-zoom-label').textContent = `${Math.round(state.scale * 100)}%`;
+
+    const firstPage = await pdfJsDoc.getPage(1);
+    const firstVp = firstPage.getViewport({ scale: 1 });
+    for (let p = 1; p <= state.numPages; p++) {
+      state.pageDims[p] = {
+        widthPt: firstVp.width,
+        heightPt: firstVp.height,
+        exact: p === 1,
+      };
+    }
+
+    updateZoomUI();
+
+    pageObserver = new IntersectionObserver(
+      (entries) => {
+        let bestPage = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          const p = Number(entry.target.dataset.page);
+          const pv = pageViews.get(p);
+          if (!pv) continue;
+          pv.isVisible = entry.isIntersecting;
+          if (entry.isIntersecting) {
+            ensurePageRendered(p);
+            if (entry.intersectionRatio >= bestRatio) {
+              bestRatio = entry.intersectionRatio;
+              bestPage = p;
+            }
+          }
+        }
+        if (bestPage != null) {
+          setCurrentPageIndicator(bestPage);
+        }
+        evictFarOffscreenCanvases();
+      },
+      {
+        root: stage,
+        rootMargin: '260px 0px',
+        threshold: [0, 0.2, 0.55],
+      }
+    );
 
     for (let p = 1; p <= state.numPages; p++) {
       const wrap = document.createElement('div');
-      wrap.className = 'editor-page-wrap';
-      wrap.dataset.page = p;
+      wrap.className = 'editor-page-wrap is-placeholder';
+      wrap.dataset.page = String(p);
+      wrap.dataset.rendered = 'false';
+      wrap.dataset.pageLabel = `Page ${p}`;
 
       const pdfCanvas = document.createElement('canvas');
       pdfCanvas.className = 'editor-pdf-canvas';
+      pdfCanvas.width = 0;
+      pdfCanvas.height = 0;
 
       const drawCanvas = document.createElement('canvas');
       drawCanvas.className = 'editor-overlay-canvas';
@@ -505,55 +1139,158 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       const objLayer = document.createElement('div');
       objLayer.className = 'editor-objects-layer';
 
+      const guidesLayer = document.createElement('div');
+      guidesLayer.className = 'editor-guides-layer';
+
+      const uiLayer = document.createElement('div');
+      uiLayer.className = 'editor-ui-layer';
+
       wrap.appendChild(pdfCanvas);
       wrap.appendChild(drawCanvas);
       wrap.appendChild(objLayer);
+      wrap.appendChild(guidesLayer);
+      wrap.appendChild(uiLayer);
       stage.appendChild(wrap);
 
-      const { width, height, page } = await renderPageToCanvas(pdfJsDoc, p, pdfCanvas, state.scale);
-      const baseVp = page.getViewport({ scale: 1 });
-      state.pageDims[p] = { widthPt: baseVp.width, heightPt: baseVp.height };
-
-      wrap.style.width = `${Math.floor(width)}px`;
-      wrap.style.height = `${Math.floor(height)}px`;
-      drawCanvas.width = Math.floor(width);
-      drawCanvas.height = Math.floor(height);
-      drawCanvas.style.width = `${Math.floor(width)}px`;
-      drawCanvas.style.height = `${Math.floor(height)}px`;
-
-      const pv = { wrap, pdfCanvas, drawCanvas, objLayer, widthPt: baseVp.width, heightPt: baseVp.height };
+      const pv = {
+        wrap,
+        pdfCanvas,
+        drawCanvas,
+        objLayer,
+        guidesLayer,
+        uiLayer,
+        widthPt: firstVp.width,
+        heightPt: firstVp.height,
+        isVisible: false,
+        renderedScale: 0,
+        renderingPromise: null,
+        needsRerender: false,
+      };
+      syncPageWrapGeometry(p, pv);
       pageViews.set(p, pv);
       attachPageInteractions(p, pv);
-      renderPageObjects(p);
+
+      // Clicking/tapping empty page background in Select mode deselects active object
+      wrap.addEventListener('pointerdown', (e) => {
+        if (state.tool === 'select' && (e.target === wrap || e.target === pdfCanvas)) {
+          setCurrentPageIndicator(p);
+          selectObjectInPlace(null);
+        }
+      });
+
+      pageObserver.observe(wrap);
     }
+
     updateCursors();
+
+    // Keep active page indicator & paste target synced with the page centered in the stage viewport
+    let scrollRaf = null;
+    stage.addEventListener(
+      'scroll',
+      () => {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = null;
+          const midY = stage.scrollTop + stage.clientHeight / 2;
+          let closestPage = state.currentPage;
+          let closestDist = Infinity;
+          for (const [p, pv] of pageViews.entries()) {
+            const top = pv.wrap.offsetTop;
+            const bottom = top + pv.wrap.offsetHeight;
+            const dist = midY < top ? top - midY : midY > bottom ? midY - bottom : 0;
+            if (dist < closestDist) {
+              closestDist = dist;
+              closestPage = p;
+            }
+          }
+          setCurrentPageIndicator(closestPage);
+        });
+      },
+      { passive: true }
+    );
+
+    // Synchronously render only the pages initially inside the stage viewport (+260px buffer)
+    const stageHeight = stage.clientHeight || 800;
+    const initialVisible = [];
+    for (const [p, pv] of pageViews.entries()) {
+      if (p === 1 || pv.wrap.offsetTop < stageHeight + 260) {
+        pv.isVisible = true;
+        initialVisible.push(ensurePageRendered(p));
+      }
+    }
+    await Promise.all(initialVisible);
   }
 
-  async function renderSidebar() {
+  function initSidebar() {
     sidebar.innerHTML = '';
+    const renderedThumbs = new Set();
+
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const card = entry.target;
+          const p = Number(card.dataset.page);
+          if (renderedThumbs.has(p)) continue;
+          renderedThumbs.add(p);
+          const holder = card.querySelector('.editor-thumb-holder');
+          renderThumbnailCanvas(pdfJsDoc, p, 128)
+            .then((thumbCanvas) => {
+              if (holder) {
+                holder.innerHTML = '';
+                holder.appendChild(thumbCanvas);
+              }
+            })
+            .catch(() => {});
+        }
+      },
+      {
+        root: sidebar,
+        rootMargin: '220px 0px',
+      }
+    );
+
+    const firstDim = state.pageDims[1] || { widthPt: 595, heightPt: 842 };
+    const aspectPct = Math.round((firstDim.heightPt / Math.max(1, firstDim.widthPt)) * 100);
+
     for (let p = 1; p <= state.numPages; p++) {
       const card = document.createElement('div');
       card.className = `editor-side-thumb ${p === 1 ? 'active' : ''}`;
-      card.dataset.page = p;
-      const thumb = await renderThumbnailCanvas(pdfJsDoc, p, 128);
-      card.appendChild(thumb);
+      card.dataset.page = String(p);
+
+      const holder = document.createElement('div');
+      holder.className = 'editor-thumb-holder';
+      holder.style.aspectRatio = `${Math.round(firstDim.widthPt)} / ${Math.round(firstDim.heightPt)}`;
+      if (!CSS.supports?.('aspect-ratio', '1 / 1')) {
+        holder.style.paddingTop = `${aspectPct}%`;
+      }
+
       const lbl = document.createElement('span');
       lbl.textContent = `Page ${p}`;
+
+      card.appendChild(holder);
       card.appendChild(lbl);
       card.addEventListener('click', () => {
-        sidebar.querySelectorAll('.editor-side-thumb').forEach((el) => el.classList.remove('active'));
-        card.classList.add('active');
+        setCurrentPageIndicator(p);
         const target = pageViews.get(p)?.wrap;
-        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          ensurePageRendered(p);
+        }
       });
       sidebar.appendChild(card);
+      thumbObserver.observe(card);
     }
   }
 
+  // ==========================================================================
+  // POINTER EVENTS FOR CANVAS DRAWING & PLACEMENT (MOUSE, TOUCH, PEN)
+  // ==========================================================================
   function attachPageInteractions(pageNum, pv) {
     const { drawCanvas } = pv;
     const ctx = drawCanvas.getContext('2d');
     let isDrawing = false;
+    let activePointerId = null;
     let startPt = null;
     let freePoints = [];
 
@@ -565,11 +1302,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       };
     };
 
-    drawCanvas.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
+    drawCanvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      setCurrentPageIndicator(pageNum);
       const pt = toPt(e);
 
       if (state.tool === 'text') {
+        e.preventDefault();
         snapshot();
         const obj = createTextObject({
           id: nextObjId++,
@@ -602,6 +1341,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           }
           return;
         }
+        e.preventDefault();
         snapshot();
         const img = new Image();
         img.onload = () => {
@@ -617,6 +1357,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             y: Math.max(0, pt.y - h / 2),
             w,
             h,
+            rotation: 0,
             dataUrl: state.pendingImageDataUrl,
           };
           state.objects.push(obj);
@@ -630,6 +1371,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       }
 
       if (state.tool === 'stamp') {
+        e.preventDefault();
         snapshot();
         const isSymbol = state.stampText === '✓' || state.stampText === '✗';
         const stampCol = state.stampText === 'APPROVED' || state.stampText === '✓'
@@ -647,6 +1389,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           color: stampCol,
           fontSize: isSymbol ? 24 : 16,
           bordered: !isSymbol && !/^\d{4}-/.test(state.stampText),
+          rotation: 0,
         };
         state.objects.push(obj);
         state.selectedId = obj.id;
@@ -657,14 +1400,22 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       }
 
       if (['whiteout', 'redact', 'highlight', 'draw', 'shape'].includes(state.tool)) {
+        e.preventDefault();
         isDrawing = true;
+        activePointerId = e.pointerId;
         startPt = pt;
         freePoints = [pt];
+        try {
+          drawCanvas.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Synthetic events may not have an active pointer capture session
+        }
       }
     });
 
-    drawCanvas.addEventListener('mousemove', (e) => {
+    drawCanvas.addEventListener('pointermove', (e) => {
       if (!isDrawing || !startPt) return;
+      if (activePointerId != null && e.pointerId !== activePointerId) return;
       const pt = toPt(e);
       ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
 
@@ -725,7 +1476,14 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
     const finishDraw = (e) => {
       if (!isDrawing || !startPt) return;
+      if (activePointerId != null && e.pointerId !== activePointerId) return;
       isDrawing = false;
+      try {
+        drawCanvas.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // ignore
+      }
+      activePointerId = null;
       ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
       const pt = toPt(e);
 
@@ -741,7 +1499,6 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         const w = Math.max(10, maxX - minX);
         const h = Math.max(10, maxY - minY);
 
-        // Render high-res transparent PNG for crisp export & easy drag/resize!
         const hi = 3;
         const off = document.createElement('canvas');
         off.width = Math.ceil(w * hi);
@@ -767,11 +1524,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           y: minY,
           w,
           h,
+          rotation: 0,
           dataUrl: off.toDataURL('image/png'),
         };
         state.objects.push(obj);
         state.selectedId = obj.id;
         renderPageObjects(pageNum);
+        renderPropbar();
         return;
       }
 
@@ -783,19 +1542,18 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
       snapshot();
       if (state.tool === 'whiteout') {
-        const obj = { id: nextObjId++, page: pageNum, type: 'rect', x, y, w, h, fill: state.fillColor, opacity: 1 };
+        const obj = { id: nextObjId++, page: pageNum, type: 'rect', x, y, w, h, fill: state.fillColor, opacity: 1, rotation: 0 };
         state.objects.push(obj);
         state.selectedId = obj.id;
       } else if (state.tool === 'redact') {
-        const obj = { id: nextObjId++, page: pageNum, type: 'redact', x, y, w, h, fill: state.redactColor, opacity: 1 };
+        const obj = { id: nextObjId++, page: pageNum, type: 'redact', x, y, w, h, fill: state.redactColor, opacity: 1, rotation: 0 };
         state.objects.push(obj);
         state.selectedId = obj.id;
       } else if (state.tool === 'highlight') {
-        const obj = { id: nextObjId++, page: pageNum, type: 'rect', x, y, w, h, fill: state.highlightColor, opacity: 0.38 };
+        const obj = { id: nextObjId++, page: pageNum, type: 'rect', x, y, w, h, fill: state.highlightColor, opacity: 0.38, rotation: 0 };
         state.objects.push(obj);
         state.selectedId = obj.id;
       } else if (state.tool === 'shape') {
-        // Rasterize shapes to transparent high-res PNG so circles/arrows/lines look identical in editor & PDF
         const pad = state.strokeWidth * 3 + 12;
         const bx = Math.max(0, x - pad);
         const by = Math.max(0, y - pad);
@@ -828,6 +1586,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           y: by,
           w: bw,
           h: bh,
+          rotation: 0,
           dataUrl: off.toDataURL('image/png'),
         };
         state.objects.push(obj);
@@ -838,46 +1597,225 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       renderPropbar();
     };
 
-    drawCanvas.addEventListener('mouseup', finishDraw);
+    const cancelDraw = (e) => {
+      if (!isDrawing) return;
+      if (activePointerId != null && e.pointerId !== activePointerId) return;
+      isDrawing = false;
+      activePointerId = null;
+      startPt = null;
+      ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+    };
+
+    drawCanvas.addEventListener('pointerup', finishDraw);
+    drawCanvas.addEventListener('pointercancel', cancelDraw);
+  }
+
+  // ==========================================================================
+  // ALIGNMENT GUIDES, DRAGGING, ROTATING, AND RESIZING (POINTER EVENTS)
+  // ==========================================================================
+  function clearAlignmentGuides(pageNum) {
+    const pv = pageViews.get(pageNum);
+    if (pv) pv.guidesLayer.innerHTML = '';
+  }
+
+  function applyAlignmentSnapAndGuides(pageNum, el, obj, candX, candY, bypassSnap) {
+    const pv = pageViews.get(pageNum);
+    if (!pv) return { x: candX, y: candY };
+    pv.guidesLayer.innerHTML = '';
+    if (bypassSnap) return { x: candX, y: candY };
+
+    const dim = state.pageDims[pageNum] || { widthPt: pv.widthPt, heightPt: pv.heightPt };
+    const { w, h } = getObjectSizePt(obj, el);
+    const tolPt = SNAP_TOLERANCE_PX / state.scale;
+
+    const vTargets = [
+      { pos: dim.widthPt / 2, kind: 'page-center' },
+      { pos: PAGE_MARGIN_GUIDE_PT, kind: 'margin' },
+      { pos: dim.widthPt - PAGE_MARGIN_GUIDE_PT, kind: 'margin' },
+    ];
+    const hTargets = [
+      { pos: dim.heightPt / 2, kind: 'page-center' },
+      { pos: PAGE_MARGIN_GUIDE_PT, kind: 'margin' },
+      { pos: dim.heightPt - PAGE_MARGIN_GUIDE_PT, kind: 'margin' },
+    ];
+
+    for (const other of state.objects) {
+      if (other.page !== pageNum || other.id === obj.id) continue;
+      const { w: ow, h: oh } = getObjectSizePt(other);
+      vTargets.push(
+        { pos: other.x, kind: 'object' },
+        { pos: other.x + ow / 2, kind: 'object' },
+        { pos: other.x + ow, kind: 'object' }
+      );
+      hTargets.push(
+        { pos: other.y, kind: 'object' },
+        { pos: other.y + oh / 2, kind: 'object' },
+        { pos: other.y + oh, kind: 'object' }
+      );
+    }
+
+    const candXEdges = [
+      { val: candX, offset: 0 },
+      { val: candX + w / 2, offset: w / 2 },
+      { val: candX + w, offset: w },
+    ];
+    const candYEdges = [
+      { val: candY, offset: 0 },
+      { val: candY + h / 2, offset: h / 2 },
+      { val: candY + h, offset: h },
+    ];
+
+    let bestX = null;
+    let bestDx = tolPt + 0.001;
+    for (const edge of candXEdges) {
+      for (const t of vTargets) {
+        const d = Math.abs(edge.val - t.pos);
+        if (d <= tolPt && d < bestDx) {
+          bestDx = d;
+          bestX = { x: t.pos - edge.offset, guide: t.pos, kind: t.kind };
+        }
+      }
+    }
+
+    let bestY = null;
+    let bestDy = tolPt + 0.001;
+    for (const edge of candYEdges) {
+      for (const t of hTargets) {
+        const d = Math.abs(edge.val - t.pos);
+        if (d <= tolPt && d < bestDy) {
+          bestDy = d;
+          bestY = { y: t.pos - edge.offset, guide: t.pos, kind: t.kind };
+        }
+      }
+    }
+
+    if (bestX) {
+      const vLine = document.createElement('div');
+      vLine.className = `ed-align-guide ed-align-guide-v ${bestX.kind === 'page-center' ? 'is-center' : ''}`;
+      vLine.style.left = `${Math.round(bestX.guide * state.scale)}px`;
+      pv.guidesLayer.appendChild(vLine);
+    }
+    if (bestY) {
+      const hLine = document.createElement('div');
+      hLine.className = `ed-align-guide ed-align-guide-h ${bestY.kind === 'page-center' ? 'is-center' : ''}`;
+      hLine.style.top = `${Math.round(bestY.guide * state.scale)}px`;
+      pv.guidesLayer.appendChild(hLine);
+    }
+
+    return {
+      x: bestX ? Math.max(0, bestX.x) : candX,
+      y: bestY ? Math.max(0, bestY.y) : candY,
+    };
   }
 
   function selectObjectInPlace(objId) {
-    if (state.selectedId === objId) return;
+    if (state.selectedId === objId) {
+      if (objId != null) {
+        const sel = getSelectedObject();
+        const pv = sel ? pageViews.get(sel.page) : null;
+        if (pv && !pv.uiLayer.querySelector('#ed-floating-toolbar')) {
+          renderFloatingToolbar();
+        } else {
+          positionFloatingToolbar();
+        }
+      }
+      return;
+    }
     state.selectedId = objId;
     for (const p of pageViews.keys()) {
       pageViews.get(p).objLayer.querySelectorAll('.ed-obj').forEach((n) => {
-        n.classList.toggle('selected', n.dataset.objId === String(objId));
+        n.classList.toggle('selected', objId != null && n.dataset.objId === String(objId));
       });
     }
     renderPropbar();
+    renderFloatingToolbar();
   }
 
   function startObjectDrag(e, el, obj) {
+    setCurrentPageIndicator(obj.page);
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = obj.x;
     const origY = obj.y;
     let moved = false;
+
     const onMove = (ev) => {
-      const dx = (ev.clientX - startX) / state.scale;
-      const dy = (ev.clientY - startY) / state.scale;
-      if (!moved && Math.hypot(dx, dy) > 3) {
+      if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      const dxPx = ev.clientX - startX;
+      const dyPx = ev.clientY - startY;
+      if (!moved && Math.hypot(dxPx, dyPx) > 3) {
         moved = true;
         snapshot();
       }
       if (moved) {
-        obj.x = Math.max(0, origX + dx);
-        obj.y = Math.max(0, origY + dy);
+        const rawX = Math.max(0, origX + dxPx / state.scale);
+        const rawY = Math.max(0, origY + dyPx / state.scale);
+        const snapped = applyAlignmentSnapAndGuides(obj.page, el, obj, rawX, rawY, ev.altKey);
+        obj.x = snapped.x;
+        obj.y = snapped.y;
         el.style.left = `${obj.x * state.scale}px`;
         el.style.top = `${obj.y * state.scale}px`;
+        positionFloatingToolbar();
       }
     };
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+
+    const onUp = (ev) => {
+      if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      clearAlignmentGuides(obj.page);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function startObjectRotate(e, el, obj) {
+    setCurrentPageIndicator(obj.page);
+    const pointerId = e.pointerId;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const startRad = Math.atan2(e.clientY - cy, e.clientX - cx);
+    const origRot = Number(obj.rotation || 0);
+    let pushedSnap = false;
+
+    const onMove = (ev) => {
+      if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      if (!pushedSnap) {
+        pushedSnap = true;
+        snapshot();
+      }
+      const curRad = Math.atan2(ev.clientY - cy, ev.clientX - cx);
+      const deltaDeg = ((curRad - startRad) * 180) / Math.PI;
+      let nextDeg = origRot + deltaDeg;
+      if (ev.shiftKey) {
+        nextDeg = Math.round(nextDeg / 15) * 15;
+      } else {
+        const norm = normalizeAngle(nextDeg);
+        for (const cardinal of [-180, -90, 0, 90, 180]) {
+          if (Math.abs(norm - cardinal) <= 2) {
+            nextDeg = cardinal;
+            break;
+          }
+        }
+      }
+      applyRotationInPlace(obj, nextDeg);
+    };
+
+    const onUp = (ev) => {
+      if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   function renderPageObjects(pageNum, focusTextId = null) {
@@ -911,6 +1849,12 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             renderPropbar();
           },
           onStartDrag: (e, wrapEl, targetObj) => startObjectDrag(e, wrapEl, targetObj),
+          onStartRotate: (e, wrapEl, targetObj) => startObjectRotate(e, wrapEl, targetObj),
+          onTextMutated: () => {
+            if (state.selectedId === obj.id) {
+              positionFloatingToolbar();
+            }
+          },
         });
         pv.objLayer.appendChild(textEl);
         continue;
@@ -919,8 +1863,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       const el = document.createElement('div');
       el.className = `ed-obj ${obj.id === state.selectedId ? 'selected' : ''}`;
       el.dataset.objId = String(obj.id);
+      el.dataset.objType = obj.type;
       el.style.left = `${obj.x * state.scale}px`;
       el.style.top = `${obj.y * state.scale}px`;
+      el.style.transformOrigin = 'center center';
+      if (obj.rotation) {
+        el.style.transform = `rotate(${obj.rotation}deg)`;
+      }
 
       if (obj.type === 'rect' || obj.type === 'redact') {
         el.style.width = `${obj.w * state.scale}px`;
@@ -928,7 +1877,6 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         el.style.background = obj.fill;
         el.style.opacity = String(obj.opacity ?? 1);
         if (obj.type === 'redact') {
-          el.dataset.objType = 'redact';
           el.style.border = '2px dashed #dc2626';
           el.style.boxSizing = 'border-box';
         }
@@ -953,13 +1901,34 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           el.style.borderRadius = `${4 * state.scale}px`;
         }
         el.textContent = obj.text;
+        requestAnimationFrame(() => {
+          if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+            obj.boxW = el.offsetWidth / state.scale;
+            obj.boxH = el.offsetHeight / state.scale;
+          }
+        });
       }
+
+      // Rotation handle
+      const rotBtn = document.createElement('div');
+      rotBtn.className = 'ed-obj-rotate';
+      rotBtn.title = 'Drag to rotate (Shift snaps 15°)';
+      rotBtn.innerHTML = FT_ICONS.rotateHandle;
+      rotBtn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        selectObjectInPlace(obj.id);
+        startObjectRotate(e, el, obj);
+      });
+      el.appendChild(rotBtn);
 
       // Delete handle
       const delBtn = document.createElement('button');
       delBtn.className = 'ed-obj-del';
       delBtn.type = 'button';
+      delBtn.title = 'Delete';
       delBtn.textContent = '×';
+      delBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         state.selectedId = obj.id;
@@ -967,37 +1936,51 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       });
       el.appendChild(delBtn);
 
-      // Resize handle for rect, redact & image
+      // Resize handle for rect, redact & image (Pointer Events)
       if (obj.type === 'rect' || obj.type === 'redact' || obj.type === 'image') {
         const resizer = document.createElement('div');
         resizer.className = 'ed-obj-resize';
-        resizer.addEventListener('mousedown', (e) => {
+        resizer.addEventListener('pointerdown', (e) => {
           e.stopPropagation();
           e.preventDefault();
+          selectObjectInPlace(obj.id);
           snapshot();
+          const pointerId = e.pointerId;
           const startX = e.clientX;
           const startY = e.clientY;
           const origW = obj.w;
           const origH = obj.h;
           const onMove = (ev) => {
+            if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
             obj.w = Math.max(12, origW + (ev.clientX - startX) / state.scale);
             obj.h = Math.max(12, origH + (ev.clientY - startY) / state.scale);
             el.style.width = `${obj.w * state.scale}px`;
             el.style.height = `${obj.h * state.scale}px`;
+            positionFloatingToolbar();
           };
-          const onUp = () => {
-            window.removeEventListener('mousemove', onMove);
-            window.removeEventListener('mouseup', onUp);
+          const onUp = (ev) => {
+            if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
           };
-          window.addEventListener('mousemove', onMove);
-          window.addEventListener('mouseup', onUp);
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onUp);
         });
         el.appendChild(resizer);
       }
 
-      // Select & Drag to move
-      el.addEventListener('mousedown', (e) => {
-        if (e.target.classList.contains('ed-obj-resize') || e.target.classList.contains('ed-obj-del')) return;
+      // Select & Drag to move (Pointer Events)
+      el.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (
+          e.target.closest?.('.ed-obj-resize') ||
+          e.target.closest?.('.ed-obj-del') ||
+          e.target.closest?.('.ed-obj-rotate')
+        ) {
+          return;
+        }
         e.stopPropagation();
         selectObjectInPlace(obj.id);
         startObjectDrag(e, el, obj);
@@ -1005,10 +1988,18 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
       pv.objLayer.appendChild(el);
     }
+
+    const sel = getSelectedObject();
+    if (sel && sel.page === pageNum) {
+      renderFloatingToolbar();
+    } else {
+      pv.uiLayer.innerHTML = '';
+    }
   }
 
   // Toolbar bindings
   root.querySelector('#ed-exit-btn').addEventListener('click', () => {
+    cleanupObserversAndListeners();
     root.classList.remove('editor-full');
     onBack();
   });
@@ -1062,14 +2053,47 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   });
 
   root.querySelector('#ed-zoom-in').addEventListener('click', () => {
-    state.scale = Math.min(2.5, +(state.scale + 0.2).toFixed(2));
-    renderAllPages();
+    setZoomScale(+(state.scale + 0.2).toFixed(2), { fitMode: null });
   });
 
   root.querySelector('#ed-zoom-out').addEventListener('click', () => {
-    state.scale = Math.max(0.6, +(state.scale - 0.2).toFixed(2));
-    renderAllPages();
+    setZoomScale(+(state.scale - 0.2).toFixed(2), { fitMode: null });
   });
+
+  fitWidthBtn.addEventListener('click', () => {
+    applyFitToWidth();
+  });
+
+  // Ctrl+Scroll / trackpad pinch zoom on stage
+  stage.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0022);
+      setZoomScale(state.scale * factor, {
+        fitMode: null,
+        anchorClientX: e.clientX,
+        anchorClientY: e.clientY,
+        debounceRender: true,
+      });
+    },
+    { passive: false }
+  );
+
+  // Keep Fit-to-Width responsive when viewport resizes
+  if (typeof ResizeObserver !== 'undefined') {
+    let resizeTimer = null;
+    stageResizeObserver = new ResizeObserver(() => {
+      if (state.fitMode !== 'width') return;
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (state.fitMode === 'width') applyFitToWidth();
+      }, 80);
+    });
+    stageResizeObserver.observe(stage);
+  }
 
   // Export & Apply Edits using pdf-lib
   root.querySelector('#ed-apply-btn').addEventListener('click', async () => {
@@ -1106,18 +2130,26 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             rctx.fillRect(0, 0, canvas.width, canvas.height);
             await pdfPage.render({ canvasContext: rctx, viewport: vp }).promise;
 
-            // Burn redaction boxes directly into the rasterized page pixels
+            // Burn redaction boxes (including any rotation) directly into the rasterized page pixels
             const pageRedactions = state.objects.filter(
               (o) => o.page === p && o.type === 'redact'
             );
             for (const r of pageRedactions) {
+              rctx.save();
+              const rcx = (r.x + r.w / 2) * redactScale;
+              const rcy = (r.y + r.h / 2) * redactScale;
+              rctx.translate(rcx, rcy);
+              if (r.rotation) {
+                rctx.rotate((r.rotation * Math.PI) / 180);
+              }
               rctx.fillStyle = r.fill || '#000000';
               rctx.fillRect(
-                r.x * redactScale,
-                r.y * redactScale,
+                (-r.w / 2) * redactScale,
+                (-r.h / 2) * redactScale,
                 r.w * redactScale,
                 r.h * redactScale
               );
+              rctx.restore();
             }
 
             const pngBuf = await new Promise((resolve, reject) => {
@@ -1181,47 +2213,47 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         const sy = pH / dim.heightPt;
 
         if (obj.type === 'rect') {
-          const rx = obj.x * sx;
-          const rw = obj.w * sx;
-          const rh = obj.h * sy;
-          const ry = pH - (obj.y * sy) - rh;
-          page.drawRectangle({
-            x: rx,
-            y: ry,
-            width: rw,
-            height: rh,
+          const box = computeRotatedPdfBox(obj.x, obj.y, obj.w, obj.h, obj.rotation, sx, sy, pH);
+          const drawOpts = {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
             color: hexToRgb(obj.fill),
             opacity: obj.opacity ?? 1,
-          });
+          };
+          if (box.rotateOpt) drawOpts.rotate = box.rotateOpt;
+          page.drawRectangle(drawOpts);
         } else if (obj.type === 'text') {
           const res = await drawTextObjectToPdfPage({ outDoc, page, obj, dim });
           if (res?.missingChars) {
             for (const ch of res.missingChars) missingChars.add(ch);
           }
         } else if (obj.type === 'stamp') {
-          // Render stamp cleanly to PNG so unicode checkmarks/borders render 100% faithfully
           const stampPng = renderStampToPng(obj.text, obj.color, obj.fontSize, obj.bordered);
           const embedded = await outDoc.embedPng(stampPng.dataUrl);
-          const sw = stampPng.w * sx;
-          const sh = stampPng.h * sy;
-          page.drawImage(embedded, {
-            x: obj.x * sx,
-            y: pH - (obj.y * sy) - sh,
-            width: sw,
-            height: sh,
-          });
+          const box = computeRotatedPdfBox(obj.x, obj.y, stampPng.w, stampPng.h, obj.rotation, sx, sy, pH);
+          const drawOpts = {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+          };
+          if (box.rotateOpt) drawOpts.rotate = box.rotateOpt;
+          page.drawImage(embedded, drawOpts);
         } else if (obj.type === 'image') {
           const isJpg = obj.dataUrl.startsWith('data:image/jpeg') || obj.dataUrl.startsWith('data:image/jpg');
           const imgBytes = await fetch(obj.dataUrl).then((r) => r.arrayBuffer());
           const embedded = isJpg ? await outDoc.embedJpg(imgBytes) : await outDoc.embedPng(imgBytes);
-          const iw = obj.w * sx;
-          const ih = obj.h * sy;
-          page.drawImage(embedded, {
-            x: obj.x * sx,
-            y: pH - (obj.y * sy) - ih,
-            width: iw,
-            height: ih,
-          });
+          const box = computeRotatedPdfBox(obj.x, obj.y, obj.w, obj.h, obj.rotation, sx, sy, pH);
+          const drawOpts = {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+          };
+          if (box.rotateOpt) drawOpts.rotate = box.rotateOpt;
+          page.drawImage(embedded, drawOpts);
         }
       }
 
@@ -1236,13 +2268,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       downloadBlob(blob, outName);
       showToast(`Saved ${outName} (${formatBytes(blob.size)})`, 'success');
 
-      // Offer quick continue-with modal
       openPostSaveModal({
         bytes: savedBytes,
         blob,
         filename: outName,
         redactedCount: redactedPages.size,
         onChainTool: (t, payload) => {
+          cleanupObserversAndListeners();
           root.classList.remove('editor-full');
           onChainTool(t, payload);
         },
@@ -1255,27 +2287,50 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     }
   });
 
-  // Keyboard shortcuts
-  const onKeyDown = (e) => {
+  // Keyboard shortcuts (Undo, Redo, Duplicate, Copy, Paste, Delete, Arrow-key Nudge)
+  function onKeyDown(e) {
     if (!document.body.contains(root.querySelector('.editor-shell'))) {
-      window.removeEventListener('keydown', onKeyDown);
+      cleanupObserversAndListeners();
       return;
     }
     const activeEl = document.activeElement;
     const isTyping = activeEl && (activeEl.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName));
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-      if (!isTyping) { e.preventDefault(); root.querySelector('#ed-undo-btn').click(); }
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-      if (!isTyping) { e.preventDefault(); root.querySelector('#ed-redo-btn').click(); }
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping && state.selectedId) {
+    if (isTyping) return;
+
+    const mod = e.ctrlKey || e.metaKey;
+    const keyLower = e.key.toLowerCase();
+
+    if (mod && keyLower === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      root.querySelector('#ed-undo-btn').click();
+    } else if ((mod && keyLower === 'y') || (mod && keyLower === 'z' && e.shiftKey)) {
+      e.preventDefault();
+      root.querySelector('#ed-redo-btn').click();
+    } else if (mod && keyLower === 'd' && state.selectedId) {
+      e.preventDefault();
+      duplicateSelected();
+    } else if (mod && keyLower === 'c' && state.selectedId) {
+      e.preventDefault();
+      copySelected();
+    } else if (mod && keyLower === 'v' && state.clipboardObj) {
+      e.preventDefault();
+      pasteClipboard();
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedId) {
       e.preventDefault();
       deleteSelected();
+    } else if (state.selectedId && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+      nudgeSelected(dx, dy);
     }
-  };
+  }
   window.addEventListener('keydown', onKeyDown);
 
   updateToolButtons();
-  await Promise.all([renderSidebar(), renderAllPages()]);
+  await initStagePages();
+  initSidebar();
 
   if (mode === 'sign') {
     openSignatureModal((dataUrl) => {
@@ -1355,7 +2410,7 @@ function openSignatureModal(onComplete) {
         </div>
 
         <div id="sig-pane-draw">
-          <canvas id="sig-pad" class="sig-canvas" width="510" height="170"></canvas>
+          <canvas id="sig-pad" class="sig-canvas" width="510" height="170" style="touch-action:none;"></canvas>
           <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;">
             <div style="display:flex;align-items:center;gap:8px;">
               <label style="font-size:12.5px;font-weight:600;">Ink:</label>
@@ -1401,26 +2456,32 @@ function openSignatureModal(onComplete) {
   modalRoot.querySelector('#sig-close-btn').addEventListener('click', close);
   modalRoot.querySelector('#sig-cancel-btn').addEventListener('click', close);
 
-  // Draw pad logic
+  // Draw pad logic using Pointer Events (mouse, touch, pen)
   const canvas = modalRoot.querySelector('#sig-pad');
   const ctx = canvas.getContext('2d');
   let drawing = false;
+  let activePointerId = null;
   let hasDrawn = false;
   const getPos = (e) => {
     const r = canvas.getBoundingClientRect();
-    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-    return { x: ((clientX - r.left) / r.width) * canvas.width, y: ((clientY - r.top) / r.height) * canvas.height };
+    return {
+      x: ((e.clientX - r.left) / r.width) * canvas.width,
+      y: ((e.clientY - r.top) / r.height) * canvas.height,
+    };
   };
-  const start = (e) => {
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
     drawing = true;
+    activePointerId = e.pointerId;
     hasDrawn = true;
+    try { canvas.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
     const p = getPos(e);
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
-  };
-  const move = (e) => {
-    if (!drawing) return;
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drawing || (activePointerId != null && e.pointerId !== activePointerId)) return;
     e.preventDefault();
     const p = getPos(e);
     ctx.strokeStyle = inkColor;
@@ -1429,14 +2490,14 @@ function openSignatureModal(onComplete) {
     ctx.lineJoin = 'round';
     ctx.lineTo(p.x, p.y);
     ctx.stroke();
+  });
+  const stopSigDraw = (e) => {
+    if (activePointerId != null && e.pointerId !== activePointerId) return;
+    drawing = false;
+    activePointerId = null;
   };
-  const stop = () => { drawing = false; };
-  canvas.addEventListener('mousedown', start);
-  canvas.addEventListener('mousemove', move);
-  window.addEventListener('mouseup', stop);
-  canvas.addEventListener('touchstart', start);
-  canvas.addEventListener('touchmove', move);
-  canvas.addEventListener('touchend', stop);
+  canvas.addEventListener('pointerup', stopSigDraw);
+  canvas.addEventListener('pointercancel', stopSigDraw);
 
   modalRoot.querySelector('#sig-clear-btn').addEventListener('click', () => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
