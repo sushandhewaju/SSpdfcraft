@@ -68,6 +68,9 @@ func TestOptimizeEncryptDecryptInspectNUpRepair(t *testing.T) {
 	if !info.Valid || info.PageCount != 2 {
 		t.Fatalf("expected valid 2-page PDF, got valid=%v pages=%d err=%s", info.Valid, info.PageCount, info.ValidationError)
 	}
+	if len(info.PageSizes) == 0 || !strings.Contains(info.PageSizes[0], "612.0 × 792.0 pt") {
+		t.Fatalf("expected page sizes containing 612.0 × 792.0 pt, got %v", info.PageSizes)
+	}
 
 	opt, err := Optimize(ctx, sample)
 	if err != nil || !bytes.HasPrefix(opt, []byte("%PDF-")) {
@@ -88,9 +91,21 @@ func TestOptimizeEncryptDecryptInspectNUpRepair(t *testing.T) {
 		t.Fatalf("Encrypt failed: %v", err)
 	}
 
+	// Inspecting a locked PDF WITHOUT supplying its password must still report Encrypted=true
+	lockedInfo, err := Inspect(ctx, enc, "enc.pdf", "")
+	if err != nil {
+		t.Fatalf("Inspect on locked PDF without password returned error: %v", err)
+	}
+	if lockedInfo == nil || !lockedInfo.Encrypted {
+		t.Fatalf("expected Encrypted=true for locked PDF without password, got %+v", lockedInfo)
+	}
+
 	encInfo, err := Inspect(ctx, enc, "enc.pdf", "secret123")
 	if err != nil || !encInfo.Encrypted {
 		t.Fatalf("expected encrypted PDF info, got err=%v encrypted=%v", err, encInfo != nil && encInfo.Encrypted)
+	}
+	if len(encInfo.PageSizes) == 0 || !strings.Contains(encInfo.PageSizes[0], "612.0 × 792.0 pt") {
+		t.Fatalf("expected page sizes for unlocked inspect, got %v", encInfo.PageSizes)
 	}
 
 	dec, err := Decrypt(ctx, enc, "secret123")

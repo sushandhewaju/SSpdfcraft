@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 )
 
 func relaxedConf() *model.Configuration {
@@ -232,6 +234,33 @@ type InspectResult struct {
 	Properties       map[string]string `json:"properties,omitempty"`
 }
 
+func isEncryptionError(err error) bool {
+	return errors.Is(err, pdfcpu.ErrWrongPassword) ||
+		errors.Is(err, pdfcpu.ErrEncrypted) ||
+		errors.Is(err, pdfcpu.ErrPermissionDenied) ||
+		errors.Is(err, pdfcpu.ErrOwnerPasswordRequired) ||
+		errors.Is(err, pdfcpu.ErrMalformedEncryption) ||
+		errors.Is(err, pdfcpu.ErrUnsupportedEncryptionFeature)
+}
+
+func detectHeaderVersion(data []byte) string {
+	limit := min(len(data), 1024)
+	idx := bytes.Index(data[:limit], []byte("%PDF-"))
+	if idx < 0 {
+		return ""
+	}
+	rest := data[idx+5 : limit]
+	end := 0
+	for end < len(rest) && ((rest[end] >= '0' && rest[end] <= '9') || rest[end] == '.') {
+		end++
+	}
+	return string(rest[:end])
+}
+
+func formatPageDim(dim types.Dim) string {
+	return fmt.Sprintf("%.1f × %.1f pt (%.1f × %.1f mm)", dim.Width, dim.Height, dim.Width*25.4/72.0, dim.Height*25.4/72.0)
+}
+
 // Inspect analyzes and validates a PDF document.
 func Inspect(ctx context.Context, data []byte, filename string, password string) (*InspectResult, error) {
 	conf := relaxedConf()
@@ -242,6 +271,7 @@ func Inspect(ctx context.Context, data []byte, filename string, password string)
 
 	res := &InspectResult{
 		FileSize:  len(data),
+		Version:   detectHeaderVersion(data),
 		PageSizes: []string{},
 		Fonts:     []string{},
 		Keywords:  []string{},
@@ -256,14 +286,33 @@ func Inspect(ctx context.Context, data []byte, filename string, password string)
 	if err := api.Validate(ctx, bytes.NewReader(data), valConf, nil); err != nil {
 		res.Valid = false
 		res.ValidationError = err.Error()
+		if isEncryptionError(err) {
+			res.Encrypted = true
+		}
 	} else {
 		res.Valid = true
 	}
 
 	info, err := api.PDFInfo(ctx, bytes.NewReader(data), filename, nil, true, conf)
 	if err != nil {
+		if isEncryptionError(err) {
+			res.Encrypted = true
+			return res, nil
+		}
 		return res, fmt.Errorf("inspect pdf: %w", err)
 	}
+
+	if dims, dimErr := api.PageDims(ctx, bytes.NewReader(data), conf); dimErr == nil {
+		seenDims := map[string]bool{}
+		for _, dim := range dims {
+			formatted := formatPageDim(dim)
+			if !seenDims[formatted] {
+				seenDims[formatted] = true
+				res.PageSizes = append(res.PageSizes, formatted)
+			}
+		}
+	}
+
 	populateInspectResult(res, info)
 	return res, nil
 }
@@ -272,7 +321,9 @@ func populateInspectResult(res *InspectResult, info *pdfcpu.PDFInfo) {
 	if info == nil {
 		return
 	}
-	res.Version = info.Version
+	if info.Version != "" {
+		res.Version = info.Version
+	}
 	res.PageCount = info.PageCount
 	res.Title = info.Title
 	res.Author = info.Author
@@ -284,7 +335,7 @@ func populateInspectResult(res *InspectResult, info *pdfcpu.PDFInfo) {
 	if info.Keywords != nil {
 		res.Keywords = info.Keywords
 	}
-	res.Encrypted = info.Encrypted
+	res.Encrypted = res.Encrypted || info.Encrypted
 	res.Linearized = info.Linearized
 	res.Tagged = info.Tagged
 	res.HasForm = info.Form
@@ -293,9 +344,36 @@ func populateInspectResult(res *InspectResult, info *pdfcpu.PDFInfo) {
 	res.Watermarked = info.Watermarked
 	res.Properties = info.Properties
 
-	for _, dim := range info.Dimensions {
-		res.PageSizes = append(res.PageSizes, fmt.Sprintf("%.1f × %.1f pt (%.1f × %.1f mm)", dim.Width, dim.Height, dim.Width*25.4/72.0, dim.Height*25.4/72.0))
+	if len(res.PageSizes) == 0 {
+		seenDims := map[string]bool{}
+		for _, dim := range info.Dimensions {
+			formatted := formatPageDim(dim)
+			if !seenDims[formatted] {
+				seenDims[formatted] = true
+				res.PageSizes = append(res.PageSizes, formatted)
+			}
+		}
+		if len(res.PageSizes) == 0 && len(info.PageDimensions) > 0 {
+			dims := make([]types.Dim, 0, len(info.PageDimensions))
+			for dim := range info.PageDimensions {
+				dims = append(dims, dim)
+			}
+			sort.Slice(dims, func(i, j int) bool {
+				if dims[i].Width != dims[j].Width {
+					return dims[i].Width < dims[j].Width
+				}
+				return dims[i].Height < dims[j].Height
+			})
+			for _, dim := range dims {
+				formatted := formatPageDim(dim)
+				if !seenDims[formatted] {
+					seenDims[formatted] = true
+					res.PageSizes = append(res.PageSizes, formatted)
+				}
+			}
+		}
 	}
+
 	seenFonts := map[string]bool{}
 	for _, f := range info.Fonts {
 		label := f.Name
