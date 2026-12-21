@@ -57,7 +57,7 @@ After running any tool, click any button in **"Continue editing with…"** (e.g.
 
 ## Building from Source
 
-Requirements: Go 1.24+ and Node.js 20+.
+Requirements: Go 1.26+ and Node.js 20+.
 
 ```bash
 ./build.sh
