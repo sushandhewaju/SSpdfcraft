@@ -1,5 +1,6 @@
 import {
   loadPdfJs,
+  preparePdfBytes,
   createDropzone,
   renderWorkspaceShell,
   renderResultBanner,
@@ -18,7 +19,16 @@ import { extractPageLines } from './convertTools.js';
 export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
+    let bytes = rawBytes;
+    try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      bytes = prepared.bytes;
+    } catch (err) {
+      showToast('Could not open PDF: ' + err.message, 'error');
+      showDrop();
+      return;
+    }
     body.innerHTML = `
       <div class="workspace-card">
         <strong>${escapeHtml(filename)} (${formatBytes(bytes.length)})</strong>
@@ -239,6 +249,10 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
     }
     stage.innerHTML = `<p>Loading and comparing documents…</p>`;
     try {
+      const prepA = await preparePdfBytes(docA.bytes, docA.name);
+      docA.bytes = prepA.bytes;
+      const prepB = await preparePdfBytes(docB.bytes, docB.name);
+      docB.bytes = prepB.bytes;
       const pdfA = await loadPdfJs(docA.bytes);
       const pdfB = await loadPdfJs(docB.bytes);
       const maxPages = Math.max(pdfA.numPages, pdfB.numPages);

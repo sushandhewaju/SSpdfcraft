@@ -75,6 +75,125 @@ export async function loadPdfJs(bytes, password = '') {
 }
 
 /**
+ * Shared PDF loader: detects encryption without ignoreEncryption, prompts the user
+ * for the password, decrypts via /api/decrypt, warns that output will be unlocked,
+ * and returns { bytes, doc, wasEncrypted }.
+ */
+export async function preparePdfBytes(bytes, filename = 'document.pdf') {
+  try {
+    const doc = await PDFDocument.load(bytes);
+    return { bytes, doc, wasEncrypted: false };
+  } catch (err) {
+    const isEncrypted =
+      err?.name === 'EncryptedPDFError' ||
+      /encrypt/i.test(err?.message || '');
+    if (!isEncrypted) {
+      throw err;
+    }
+    const decryptedBytes = await promptAndDecryptPdf(bytes, filename);
+    const doc = await PDFDocument.load(decryptedBytes);
+    showToast(`Unlocked "${filename}". Note: saved output will be unlocked.`, 'info');
+    return { bytes: decryptedBytes, doc, wasEncrypted: true };
+  }
+}
+
+function promptAndDecryptPdf(bytes, filename) {
+  return new Promise((resolve, reject) => {
+    const modalRoot = document.getElementById('modal-root');
+    if (!modalRoot) {
+      reject(new Error('Cannot prompt for PDF password: modal root missing.'));
+      return;
+    }
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="pdf-pw-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h3>Password-Protected PDF</h3>
+            <button type="button" class="icon-btn" id="pdf-pw-close" aria-label="Close">&times;</button>
+          </div>
+          <p style="margin:0 0 10px;color:var(--text-secondary);">
+            <strong>${escapeHtml(filename)}</strong> is encrypted. Enter its password to unlock and continue.
+          </p>
+          <p id="pdf-pw-unlocked-warning" style="margin:0 0 14px;padding:10px 12px;border-radius:var(--radius-sm);background:var(--cat-modify-bg);color:var(--cat-modify);font-size:12.5px;font-weight:600;">
+            Warning: the saved output PDF will be unlocked (password protection will not be preserved).
+          </p>
+          <form id="pdf-pw-form">
+            <div class="form-field">
+              <label for="pdf-pw-input">PDF Password (leave blank if only permissions-restricted)</label>
+              <input class="form-input" id="pdf-pw-input" type="password" placeholder="Enter PDF password" autocomplete="off" />
+            </div>
+            <p id="pdf-pw-error" class="hidden" style="margin:10px 0 0;color:var(--danger);font-size:12.5px;font-weight:600;"></p>
+            <div class="action-bar" style="margin-top:16px;padding-top:14px;">
+              <button type="button" class="btn btn-secondary" id="pdf-pw-cancel">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="pdf-pw-submit">Unlock &amp; Continue</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+
+    const input = modalRoot.querySelector('#pdf-pw-input');
+    const errEl = modalRoot.querySelector('#pdf-pw-error');
+    const submitBtn = modalRoot.querySelector('#pdf-pw-submit');
+    const form = modalRoot.querySelector('#pdf-pw-form');
+
+    const cleanup = () => {
+      window.removeEventListener('keydown', onKey);
+      modalRoot.innerHTML = '';
+    };
+
+    const cancel = () => {
+      cleanup();
+      const err = new Error(`Password required to open "${filename}".`);
+      err.cancelled = true;
+      reject(err);
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') cancel();
+    };
+    window.addEventListener('keydown', onKey);
+
+    modalRoot.querySelector('#pdf-pw-close').addEventListener('click', cancel);
+    modalRoot.querySelector('#pdf-pw-cancel').addEventListener('click', cancel);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.classList.add('hidden');
+      errEl.textContent = '';
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Unlocking…';
+
+      try {
+        const fd = new FormData();
+        fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
+        fd.append('password', input.value);
+        const resp = await fetch('/api/decrypt', { method: 'POST', body: fd });
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          throw new Error(data.error || `Could not unlock PDF (HTTP ${resp.status})`);
+        }
+        const decryptedBytes = new Uint8Array(await resp.arrayBuffer());
+        // Verify decrypted bytes are readable by pdf-lib without ignoreEncryption
+        await PDFDocument.load(decryptedBytes);
+        cleanup();
+        resolve(decryptedBytes);
+      } catch (err) {
+        errEl.textContent = err.message || 'Incorrect password or failed to decrypt PDF.';
+        errEl.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Unlock & Continue';
+        input.focus();
+        input.select();
+      }
+    });
+
+    setTimeout(() => input.focus(), 20);
+  });
+}
+
+/**
  * Renders a single PDF page onto a canvas element at a given scale.
  */
 export async function renderPageToCanvas(pdfDoc, pageNum, canvas, scale = 1.2) {

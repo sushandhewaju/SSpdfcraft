@@ -2,6 +2,7 @@ import { PDFDocument, degrees } from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   loadPdfJs,
+  preparePdfBytes,
   renderThumbnailCanvas,
   createDropzone,
   renderWorkspaceShell,
@@ -51,8 +52,8 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
 
   const addPdfBytes = async (name, bytes) => {
     try {
-      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-      files.push({ id: nextId++, name, bytes, pageCount: doc.getPageCount() });
+      const prepared = await preparePdfBytes(bytes, name);
+      files.push({ id: nextId++, name, bytes: prepared.bytes, pageCount: prepared.doc.getPageCount() });
     } catch (err) {
       showToast(`Skipped ${name}: ${err.message}`, 'error');
     }
@@ -146,7 +147,7 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
       const addBlank = body.querySelector('#merge-blank-sep').checked;
       for (let i = 0; i < files.length; i++) {
         prog.update(((i + 1) / files.length) * 90, `Merging ${files[i].name} (${i + 1}/${files.length})…`);
-        const src = await PDFDocument.load(files[i].bytes, { ignoreEncryption: true });
+        const src = await PDFDocument.load(files[i].bytes);
         const copied = await merged.copyPages(src, src.getPageIndices());
         copied.forEach((p) => merged.addPage(p));
         if (addBlank && i < files.length - 1) {
@@ -178,13 +179,17 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
 export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
     body.innerHTML = `<div class="workspace-card"><p>Loading page thumbnails…</p></div>`;
+    let bytes = rawBytes;
     let pdfJsDoc;
     try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      bytes = prepared.bytes;
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
       showToast('Could not read PDF: ' + err.message, 'error');
+      showDrop();
       return;
     }
 
@@ -318,7 +323,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
         return;
       }
       try {
-        const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const srcDoc = await PDFDocument.load(bytes);
         const outDoc = await PDFDocument.create();
         for (const item of kept) {
           if (item.origPage === 0) {
@@ -369,9 +374,19 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
 export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
     body.innerHTML = `<div class="workspace-card"><p>Rendering page thumbnails…</p></div>`;
-    const pdfJsDoc = await loadPdfJs(bytes);
+    let bytes = rawBytes;
+    let pdfJsDoc;
+    try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      bytes = prepared.bytes;
+      pdfJsDoc = await loadPdfJs(bytes);
+    } catch (err) {
+      showToast('Could not open PDF: ' + err.message, 'error');
+      showDrop();
+      return;
+    }
     const total = pdfJsDoc.numPages;
     const cuts = new Set(); // cut AFTER page p (1..total-1)
 
@@ -494,7 +509,7 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
 
       const prog = createProgressUI(outEl, 'Splitting PDF…');
       try {
-        const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const srcDoc = await PDFDocument.load(bytes);
         const stem = stripPdfExt(filename);
 
         if (groups.length === 1) {
@@ -563,9 +578,18 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
 export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
     body.innerHTML = `<div class="workspace-card"><p>Loading thumbnails…</p></div>`;
-    const pdfJsDoc = await loadPdfJs(bytes);
+    let bytes = rawBytes;
+    let pdfJsDoc;
+    try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      bytes = prepared.bytes;
+      pdfJsDoc = await loadPdfJs(bytes);
+    } catch (err) {
+      showToast('Could not open PDF: ' + err.message, 'error');
+      return;
+    }
     const total = pdfJsDoc.numPages;
     const selected = new Set();
 
@@ -661,7 +685,7 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
         return;
       }
       try {
-        const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const srcDoc = await PDFDocument.load(bytes);
         const stem = stripPdfExt(filename);
         if (body.querySelector('#ex-separate').checked && pages.length > 1) {
           const zip = new JSZip();
@@ -791,8 +815,12 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       return;
     }
     try {
-      const docA = await PDFDocument.load(fileA.bytes, { ignoreEncryption: true });
-      const docB = await PDFDocument.load(fileB.bytes, { ignoreEncryption: true });
+      const prepA = await preparePdfBytes(fileA.bytes, fileA.name);
+      fileA.bytes = prepA.bytes;
+      const prepB = await preparePdfBytes(fileB.bytes, fileB.name);
+      fileB.bytes = prepB.bytes;
+      const docA = prepA.doc;
+      const docB = prepB.doc;
       const idxA = docA.getPageIndices();
       const idxB = docB.getPageIndices();
       if (body.querySelector('#mix-rev-a').checked) idxA.reverse();

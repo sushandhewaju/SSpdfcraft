@@ -1242,18 +1242,30 @@ button, input, select, textarea {
   outline-offset: 2px;
 }
 
-.ed-obj-text {
-  padding: 2px 4px;
-  min-width: 24px;
-  min-height: 18px;
-  white-space: pre-wrap;
-  line-height: 1.25;
-  cursor: text;
+.ed-obj-text-wrap {
+  cursor: move;
+  user-select: none;
 }
 
-.ed-obj-text:focus {
-  outline: 2px solid var(--primary);
-  background: rgba(255, 255, 255, 0.85);
+.ed-obj-text-wrap.editing {
+  cursor: text;
+  user-select: text;
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.ed-obj-text-editor {
+  min-width: 24px;
+  min-height: 1.25em;
+  white-space: pre-wrap;
+  outline: none;
+  cursor: inherit;
+  user-select: inherit;
+}
+
+.ed-obj-text-editor:empty::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
 }
 
 .ed-obj-resize {

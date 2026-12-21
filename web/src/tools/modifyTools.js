@@ -1,6 +1,7 @@
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
 import {
   loadPdfJs,
+  preparePdfBytes,
   renderPageToCanvas,
   renderThumbnailCanvas,
   createDropzone,
@@ -19,17 +20,30 @@ import {
 // Helper for single-PDF tools
 function singlePdfFlow(root, { tool, initialPdf, onBack }, onReady) {
   const body = renderWorkspaceShell(root, tool, onBack);
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="sp-single-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `
+      ${errorMessage ? `<div class="workspace-card" id="sp-error-banner" style="margin-bottom:14px;border-color:var(--danger);background:var(--danger-soft);color:var(--danger);font-weight:600;">${escapeHtml(errorMessage)}</div>` : ''}
+      <div class="workspace-card" id="sp-single-drop"></div>
+    `;
     body.querySelector('#sp-single-drop').appendChild(
       createDropzone({
         title: `Drop a PDF for ${tool.name}`,
         buttonText: 'Choose PDF File',
-        onFiles: async ([f]) => onReady(body, f.name, await fileToUint8Array(f), showDrop),
+        onFiles: async ([f]) => handleBytes(f.name, await fileToUint8Array(f)),
       })
     );
   };
-  if (initialPdf) onReady(body, initialPdf.filename, initialPdf.bytes, showDrop);
+  const handleBytes = async (filename, rawBytes) => {
+    try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      await onReady(body, filename, prepared.bytes, () => showDrop(), prepared);
+    } catch (err) {
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
+    }
+  };
+  if (initialPdf) handleBytes(initialPdf.filename, initialPdf.bytes);
   else showDrop();
 }
 
@@ -226,7 +240,7 @@ export function mountRotateTool(root, ctx) {
 
     body.querySelector('#rot-save').addEventListener('click', async () => {
       try {
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const doc = await PDFDocument.load(bytes);
         doc.getPages().forEach((pg, i) => {
           if (angles[i]) {
             const cur = pg.getRotation().angle;
@@ -380,7 +394,7 @@ export function mountCropTool(root, ctx) {
 
     body.querySelector('#cr-run').addEventListener('click', async () => {
       try {
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const doc = await PDFDocument.load(bytes);
         const scope = body.querySelector('#cr-scope').value;
         doc.getPages().forEach((pg, idx) => {
           if (scope === 'current' && idx + 1 !== previewPage) return;
@@ -454,7 +468,7 @@ export function mountResizeTool(root, ctx) {
 
     body.querySelector('#rs-run').addEventListener('click', async () => {
       try {
-        const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const srcDoc = await PDFDocument.load(bytes);
         const outDoc = await PDFDocument.create();
         const sizeKey = body.querySelector('#rs-size').value;
         const marginPt = (parseFloat(body.querySelector('#rs-margin').value) || 0) * (72 / 25.4);
@@ -574,7 +588,7 @@ export function mountHeaderFooterTool(root, ctx, isPageNumbersOnly = false) {
 
     body.querySelector('#hf-run').addEventListener('click', async () => {
       try {
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const doc = await PDFDocument.load(bytes);
         const font = await doc.embedFont(StandardFonts.Helvetica);
         const pages = doc.getPages();
         const total = pages.length;
@@ -714,7 +728,7 @@ export function mountWatermarkTool(root, ctx) {
 
     body.querySelector('#wm-run').addEventListener('click', async () => {
       try {
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const doc = await PDFDocument.load(bytes);
         const font = await doc.embedFont(StandardFonts.HelveticaBold);
         const size = parseFloat(body.querySelector('#wm-size').value) || 54;
         const angle = parseFloat(body.querySelector('#wm-angle').value) || 0;
@@ -901,7 +915,7 @@ export function mountFlattenTool(root, ctx) {
       try {
         let outBytes;
         if (mode === 'forms') {
-          const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+          const doc = await PDFDocument.load(bytes);
           try { doc.getForm().flatten(); } catch { /* no form fields */ }
           outBytes = await doc.save();
         } else {
@@ -1020,7 +1034,7 @@ export function mountNUpTool(root, ctx) {
 // ============================================================================
 export function mountMetadataTool(root, ctx) {
   singlePdfFlow(root, ctx, async (body, filename, bytes, reset) => {
-    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const doc = await PDFDocument.load(bytes);
     body.innerHTML = `
       <div class="workspace-card">
         <strong>${escapeHtml(filename)}</strong>
@@ -1054,7 +1068,7 @@ export function mountMetadataTool(root, ctx) {
 
     body.querySelector('#md-save').addEventListener('click', async () => {
       try {
-        const d = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const d = await PDFDocument.load(bytes);
         d.setTitle(body.querySelector('#md-title').value);
         d.setAuthor(body.querySelector('#md-author').value);
         d.setSubject(body.querySelector('#md-subject').value);

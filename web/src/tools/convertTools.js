@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   loadPdfJs,
+  preparePdfBytes,
   createDropzone,
   renderWorkspaceShell,
   renderResultBanner,
@@ -378,8 +379,18 @@ function wrapText(text, font, size, maxWidth) {
 export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
-    const pdfJsDoc = await loadPdfJs(bytes);
+  const loadFile = async (filename, rawBytes) => {
+    let bytes = rawBytes;
+    let pdfJsDoc;
+    try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      bytes = prepared.bytes;
+      pdfJsDoc = await loadPdfJs(bytes);
+    } catch (err) {
+      showToast('Could not open PDF: ' + err.message, 'error');
+      showDrop();
+      return;
+    }
     const total = pdfJsDoc.numPages;
 
     body.innerHTML = `
@@ -506,10 +517,11 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
 export function mountPdfToTextTool(root, { tool, initialPdf, onBack }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
     body.innerHTML = `<div class="workspace-card"><p>Extracting text from all pages…</p></div>`;
     try {
-      const pdfJsDoc = await loadPdfJs(bytes);
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      const pdfJsDoc = await loadPdfJs(prepared.bytes);
       const chunks = [];
       for (let p = 1; p <= pdfJsDoc.numPages; p++) {
         const lines = await extractPageLines(pdfJsDoc, p);
@@ -571,9 +583,11 @@ export function mountPdfToTextTool(root, { tool, initialPdf, onBack }) {
 export function mountExtractImagesTool(root, { tool, initialPdf, onBack }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
     body.innerHTML = `<div class="workspace-card"><p>Scanning PDF for embedded raster images via Go pdfcpu…</p></div>`;
     try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      const bytes = prepared.bytes;
       const fd = new FormData();
       fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
       const resp = await fetch('/api/extract-images', { method: 'POST', body: fd });
@@ -650,7 +664,16 @@ export function mountExtractImagesTool(root, { tool, initialPdf, onBack }) {
 export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, rawBytes) => {
+    let bytes = rawBytes;
+    try {
+      const prepared = await preparePdfBytes(rawBytes, filename);
+      bytes = prepared.bytes;
+    } catch (err) {
+      showToast('Could not open PDF: ' + err.message, 'error');
+      showDrop();
+      return;
+    }
     body.innerHTML = `
       <div class="workspace-card">
         <strong>${escapeHtml(filename)}</strong>
