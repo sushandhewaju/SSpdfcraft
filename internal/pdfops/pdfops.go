@@ -23,11 +23,15 @@ func relaxedConf() *model.Configuration {
 }
 
 // Optimize performs lossless structural PDF compression and object deduplication.
+// If optimization would increase file size, the original input is returned unchanged.
 func Optimize(ctx context.Context, data []byte) ([]byte, error) {
 	var out bytes.Buffer
 	conf := relaxedConf()
 	if err := api.Optimize(ctx, bytes.NewReader(data), &out, conf, nil); err != nil {
 		return nil, fmt.Errorf("optimize pdf: %w", err)
+	}
+	if out.Len() > len(data) {
+		return bytes.Clone(data), nil
 	}
 	return out.Bytes(), nil
 }

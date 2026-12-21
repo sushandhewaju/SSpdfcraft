@@ -73,6 +73,9 @@ func TestOptimizeEncryptDecryptInspectNUpRepair(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(opt, []byte("%PDF-")) {
 		t.Fatalf("Optimize failed: %v", err)
 	}
+	if len(opt) > len(sample) {
+		t.Fatalf("Optimize returned file bigger than input: got %d > %d", len(opt), len(sample))
+	}
 
 	enc, err := Encrypt(ctx, sample, EncryptOptions{
 		UserPassword:  "secret123",

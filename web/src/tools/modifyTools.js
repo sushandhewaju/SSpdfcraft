@@ -63,8 +63,8 @@ export function mountCompressTool(root, ctx) {
           <div class="form-field">
             <label>Compression Mode</label>
             <select class="form-select" id="cmp-mode">
-              <option value="lossless">Lossless Optimization (Keeps vector text sharp via pdfcpu)</option>
-              <option value="balanced" selected>Balanced Compression (150 DPI, 72% JPEG quality)</option>
+              <option value="lossless" selected>Lossless Optimization (Keeps vector text sharp via pdfcpu)</option>
+              <option value="balanced">Balanced Compression (150 DPI, 72% JPEG quality)</option>
               <option value="strong">Strong Compression (120 DPI, 55% JPEG quality)</option>
               <option value="extreme">Maximum Compression (96 DPI, 42% JPEG quality)</option>
             </select>
@@ -144,12 +144,19 @@ export function mountCompressTool(root, ctx) {
           outBytes = await outDoc.save({ useObjectStreams: true });
         }
 
+        // Never return a file larger than (or degraded for equal size to) the input
+        let keptOriginal = false;
+        if (outBytes.length >= bytes.length) {
+          outBytes = new Uint8Array(bytes);
+          keptOriginal = true;
+        }
+
         prog.remove();
         const savedPct = Math.round(((bytes.length - outBytes.length) / Math.max(1, bytes.length)) * 100);
         const blob = new Blob([outBytes], { type: 'application/pdf' });
-        const stats = savedPct > 0
+        const stats = !keptOriginal && savedPct > 0
           ? `Reduced from ${formatBytes(bytes.length)} → ${formatBytes(outBytes.length)} (${savedPct}% smaller!)`
-          : `Original ${formatBytes(bytes.length)} → ${formatBytes(outBytes.length)} (already tightly compressed)`;
+          : `Already optimal at ${formatBytes(bytes.length)} (kept original without enlarging)`;
         renderResultBanner(outEl, {
           blob,
           bytes: outBytes,
