@@ -1,4 +1,33 @@
 /* SSpdfcraft Design System — Clean, fast, Sejda-inspired document studio */
+@font-face {
+  font-family: "SSNotoSans";
+  src: url("../assets/fonts/NotoSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "SSNotoSans";
+  src: url("../assets/fonts/NotoSans-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "SSNotoSansDevanagari";
+  src: url("../assets/fonts/NotoSansDevanagari-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "SSNotoSansDevanagari";
+  src: url("../assets/fonts/NotoSansDevanagari-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
 :root {
   --bg: #f6f8f7;
   --surface: #ffffff;

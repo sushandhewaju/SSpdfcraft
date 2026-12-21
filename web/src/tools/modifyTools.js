@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
+import { PDFDocument, degrees } from 'pdf-lib';
 import {
   loadPdfJs,
   preparePdfBytes,
@@ -601,7 +601,7 @@ export function mountHeaderFooterTool(root, ctx, isPageNumbersOnly = false) {
     body.querySelector('#hf-run').addEventListener('click', async () => {
       try {
         const doc = await PDFDocument.load(bytes);
-        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const fontSet = await getFontSet(doc, { bold: false });
         const pages = doc.getPages();
         const total = pages.length;
         const fsize = parseFloat(body.querySelector('#hf-fsize').value) || 10;
@@ -634,18 +634,31 @@ export function mountHeaderFooterTool(root, ctx, isPageNumbersOnly = false) {
             .replace(/\{date\}/gi, today);
         };
 
+        const missingChars = new Set();
         pages.forEach((pg, idx) => {
           if (idx < skipCount || !selectedPages.has(idx + 1)) return;
           const { width, height } = pg.getSize();
           for (const [pos, tpl] of Object.entries(slots)) {
             if (!tpl || !tpl.trim()) continue;
             const text = resolveVars(tpl, idx);
-            const tw = font.widthOfTextAtSize(text, fsize);
             const y = pos.startsWith('t') ? height - margin - fsize : margin;
-            const x = pos.endsWith('l') ? margin : pos.endsWith('r') ? width - margin - tw : (width - tw) / 2;
-            pg.drawText(text, { x, y, size: fsize, font, color });
+            const align = pos.endsWith('l') ? 'left' : pos.endsWith('r') ? 'right' : 'center';
+            const x = pos.endsWith('l') ? margin : pos.endsWith('r') ? width - margin : width / 2;
+            const res = drawShapedText(pg, fontSet, text, {
+              x,
+              y,
+              size: fsize,
+              color,
+              align,
+              actualText: true,
+            });
+            for (const ch of res.missingChars) missingChars.add(ch);
           }
         });
+
+        if (missingChars.size > 0) {
+          warnUnsupportedChars(Array.from(missingChars), showToast);
+        }
 
         const outBytes = await doc.save();
         const blob = new Blob([outBytes], { type: 'application/pdf' });

@@ -20,6 +20,7 @@ import {
   updateTextObjectStylesInPlace,
   drawTextObjectToPdfPage,
 } from './editorText.js';
+import { warnUnsupportedChars } from '../utils/pdfFonts.js';
 
 const SAVED_SIGS_KEY = 'sspdfcraft_saved_signatures_v1';
 
@@ -1168,7 +1169,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         }
       }
 
-      const fontCache = {};
+      const missingChars = new Set();
       const pages = outDoc.getPages();
       for (const obj of state.objects) {
         if (obj.type === 'redact') continue; // Already burned into rasterized page image
@@ -1193,7 +1194,10 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             opacity: obj.opacity ?? 1,
           });
         } else if (obj.type === 'text') {
-          await drawTextObjectToPdfPage({ outDoc, page, obj, dim, fontCache });
+          const res = await drawTextObjectToPdfPage({ outDoc, page, obj, dim });
+          if (res?.missingChars) {
+            for (const ch of res.missingChars) missingChars.add(ch);
+          }
         } else if (obj.type === 'stamp') {
           // Render stamp cleanly to PNG so unicode checkmarks/borders render 100% faithfully
           const stampPng = renderStampToPng(obj.text, obj.color, obj.fontSize, obj.bordered);
@@ -1219,6 +1223,10 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             height: ih,
           });
         }
+      }
+
+      if (missingChars.size > 0) {
+        warnUnsupportedChars(Array.from(missingChars), showToast);
       }
 
       const savedBytes = await outDoc.save();

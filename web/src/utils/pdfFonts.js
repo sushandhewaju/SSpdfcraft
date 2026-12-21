@@ -3,6 +3,7 @@
 import './regeneratorPolyfill.js';
 import fontkit from '@pdf-lib/fontkit';
 import {
+  StandardFonts,
   PDFName,
   PDFHexString,
   PDFOperator,
@@ -30,6 +31,9 @@ const FONT_URLS = {
 const fontBytesCache = new Map();
 const fontkitCache = new Map();
 const docFontCache = new WeakMap();
+const docStdFontCache = new WeakMap();
+const pageFontResCache = new WeakMap();
+const pageGsCache = new WeakMap();
 const registeredDocs = new WeakSet();
 
 async function loadFontBytes(weight, script) {
@@ -94,6 +98,59 @@ export async function getFontSet(doc, { bold = false } = {}) {
   };
   perDoc[weight] = set;
   return set;
+}
+
+/**
+ * Returns true if every character in `str` is printable Latin-1 / whitespace
+ * supported natively by PDF Standard 14 WinAnsi fonts.
+ */
+export function isWinAnsiText(str) {
+  return /^[\x09\x0A\x0D\x20-\x7E\xA0-\xFF]*$/.test(String(str ?? ''));
+}
+
+/**
+ * Lazily embeds a PDF Standard 14 font (used when the editor requests serif,
+ * monospace, or italic on pure Latin-1 text) and caches it per document.
+ */
+export async function getStandardPdfFont(doc, { family = 'Helvetica', bold = false, italic = false } = {}) {
+  let cache = docStdFontCache.get(doc);
+  if (!cache) {
+    cache = new Map();
+    docStdFontCache.set(doc, cache);
+  }
+  const key = `${family}:${bold ? 'B' : ''}${italic ? 'I' : ''}`;
+  if (cache.has(key)) return cache.get(key);
+
+  let sf = StandardFonts.Helvetica;
+  if (family === 'Times') {
+    sf = bold && italic
+      ? StandardFonts.TimesRomanBoldItalic
+      : bold
+      ? StandardFonts.TimesRomanBold
+      : italic
+      ? StandardFonts.TimesRomanItalic
+      : StandardFonts.TimesRoman;
+  } else if (family === 'Courier') {
+    sf = bold && italic
+      ? StandardFonts.CourierBoldOblique
+      : bold
+      ? StandardFonts.CourierBold
+      : italic
+      ? StandardFonts.CourierOblique
+      : StandardFonts.Courier;
+  } else {
+    sf = bold && italic
+      ? StandardFonts.HelveticaBoldOblique
+      : bold
+      ? StandardFonts.HelveticaBold
+      : italic
+      ? StandardFonts.HelveticaOblique
+      : StandardFonts.Helvetica;
+  }
+
+  const embedded = await doc.embedFont(sf);
+  cache.set(key, embedded);
+  return embedded;
 }
 
 function isDevanagariCodePoint(cp) {
@@ -212,6 +269,7 @@ export function shapeTextLine(fontSet, text, fontSize) {
       pdfFont: entry.pdfFont,
       fkFont,
       scale,
+      unitsPerEm: fkFont.unitsPerEm,
       glyphs: layoutRun.glyphs,
       positions: layoutRun.positions,
       startX: runStartX,
@@ -299,7 +357,6 @@ export function wrapShapedText(fontSet, text, fontSize, maxWidth) {
     }
   }
 
-  // Collect missing chars across original text
   for (const c of findUnsupportedChars(fontSet, String(text ?? ''))) {
     missingSet.add(c);
   }
@@ -339,17 +396,30 @@ function includeGlyphInEmbedder(pdfFont, glyph) {
     }
     return toHexOfMinLength(subsetGlyphId, 4);
   }
-  // Fallback for non-subset embedder
   return toHexOfMinLength(glyph.id, 4);
 }
 
 function getOrCreateFontResourceName(page, pdfFont) {
-  return page.node.newFontDictionary(pdfFont.name, pdfFont.ref);
+  let map = pageFontResCache.get(page);
+  if (!map) {
+    map = new Map();
+    pageFontResCache.set(page, map);
+  }
+  if (map.has(pdfFont)) return map.get(pdfFont);
+  const key = page.node.newFontDictionary(pdfFont.name, pdfFont.ref);
+  map.set(pdfFont, key);
+  return key;
 }
 
 function getOrCreateOpacityGState(page, opacity) {
   if (opacity == null || opacity >= 0.999) return null;
-  const clamped = Math.max(0, Math.min(1, opacity));
+  const clamped = Number(Math.max(0, Math.min(1, opacity)).toFixed(4));
+  let map = pageGsCache.get(page);
+  if (!map) {
+    map = new Map();
+    pageGsCache.set(page, map);
+  }
+  if (map.has(clamped)) return map.get(clamped);
   const ctx = page.doc.context;
   const gsDict = ctx.obj({
     Type: 'ExtGState',
@@ -357,7 +427,9 @@ function getOrCreateOpacityGState(page, opacity) {
     CA: clamped,
   });
   const gsRef = ctx.register(gsDict);
-  return page.node.newExtGState('GS', gsRef);
+  const key = page.node.newExtGState('GS', gsRef);
+  map.set(clamped, key);
+  return key;
 }
 
 function fmt(n) {
@@ -366,8 +438,9 @@ function fmt(n) {
 
 /**
  * Draws shaped text (single or multi-line, mixed Devanagari + Latin) using exact
- * fontkit glyph advances AND GPOS xOffset/yOffset positioning, wrapped in PDF
- * /ActualText marked content so logical Unicode text is preserved on copy/extract.
+ * fontkit glyph advances (including kerning via TJ) AND GPOS xOffset/yOffset
+ * positioning, wrapped in PDF /ActualText marked content so logical Unicode text
+ * is preserved on copy/extract.
  *
  * Rotation (`angle`, degrees) rotates around `(x, y)`.
  */
@@ -410,11 +483,9 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
 
   let firstLineY = 0;
   if (verticalAlign === 'middle') {
-    // Shift vertically so the block of lines sits centered on y=0 in local space
     firstLineY = totalHeight / 2 - size * 0.34;
   }
 
-  // Ensure font & graphics state resources exist on the page
   const fontResNames = new Map();
   for (const sLine of shapedLines) {
     for (const run of sLine.runs) {
@@ -482,13 +553,20 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
         currentFontRes = fontRes;
       }
 
-      let bufferedHex = '';
+      // Items inside TJ buffer: alternating hex strings and numeric adjustments (in 1/1000 em)
+      let tjParts = [];
+      let currentHex = '';
+      let hasAdjustments = false;
       let bufferStartX = penX;
       let bufferStartY = penY;
       let needsTm = true;
 
       const flushBuffer = () => {
-        if (!bufferedHex) return;
+        if (currentHex) {
+          tjParts.push(PDFHexString.of(currentHex));
+          currentHex = '';
+        }
+        if (tjParts.length === 0) return;
         if (needsTm) {
           ops.push(
             PDFOperator.of(Ops.SetTextMatrix, [
@@ -501,10 +579,17 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
             ])
           );
         }
-        ops.push(PDFOperator.of(Ops.ShowText, [PDFHexString.of(bufferedHex)]));
-        bufferedHex = '';
+        if (!hasAdjustments && tjParts.length === 1) {
+          ops.push(PDFOperator.of(Ops.ShowText, [tjParts[0]]));
+        } else {
+          ops.push(PDFOperator.of(Ops.ShowTextAdjusted, [page.doc.context.obj(tjParts)]));
+        }
+        tjParts = [];
+        hasAdjustments = false;
         needsTm = false;
       };
+
+      const upm = run.unitsPerEm || 1000;
 
       for (let i = 0; i < run.glyphs.length; i++) {
         const glyph = run.glyphs[i];
@@ -513,11 +598,11 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
 
         const xOff = (pos.xOffset || 0) * run.scale;
         const yOff = (pos.yOffset || 0) * run.scale;
-        const xAdv = (pos.xAdvance || 0) * run.scale;
+        const rawAdv = pos.xAdvance || 0;
+        const xAdv = rawAdv * run.scale;
         const yAdv = (pos.yAdvance || 0) * run.scale;
 
         if (xOff !== 0 || yOff !== 0) {
-          // Flush any pending un-offset glyphs, then place this glyph at exact (penX + xOff, penY + yOff)
           flushBuffer();
           ops.push(
             PDFOperator.of(Ops.SetTextMatrix, [
@@ -530,14 +615,24 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
             ])
           );
           ops.push(PDFOperator.of(Ops.ShowText, [PDFHexString.of(hexGid)]));
-          // Next glyph must re-anchor to the true pen position without inheriting this mark's offset
           needsTm = true;
         } else {
-          if (!bufferedHex) {
+          if (tjParts.length === 0 && !currentHex) {
             bufferStartX = penX;
             bufferStartY = penY;
           }
-          bufferedHex += hexGid;
+          currentHex += hexGid;
+
+          const defaultAdv = typeof glyph.advanceWidth === 'number' ? glyph.advanceWidth : rawAdv;
+          const deltaUnits = rawAdv - defaultAdv;
+          if (Math.abs(deltaUnits) > 0.01) {
+            tjParts.push(PDFHexString.of(currentHex));
+            currentHex = '';
+            // PDF TJ numbers subtract from horizontal coordinate in thousandths of text space
+            const tjNum = -((deltaUnits * 1000) / upm);
+            tjParts.push(fmt(tjNum));
+            hasAdjustments = true;
+          }
         }
 
         penX += xAdv;

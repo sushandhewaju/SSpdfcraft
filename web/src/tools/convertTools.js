@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   loadPdfJs,
@@ -15,6 +15,12 @@ import {
   createProgressUI,
   escapeHtml,
 } from '../utils/pdfEngine.js';
+import {
+  getFontSet,
+  wrapShapedText,
+  drawShapedText,
+  warnUnsupportedChars,
+} from '../utils/pdfFonts.js';
 
 // ============================================================================
 // 1. IMAGES TO PDF (JPG / PNG / WebP -> PDF)
@@ -284,12 +290,15 @@ SSpdfcraft converts your Markdown, HTML, or plain text into a clean multi-page P
       }
 
       const doc = await PDFDocument.create();
-      const fontReg = await doc.embedFont(StandardFonts.Helvetica);
-      const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+      const [fontSetReg, fontSetBold] = await Promise.all([
+        getFontSet(doc, { bold: false }),
+        getFontSet(doc, { bold: true }),
+      ]);
       const [pw, ph] = body.querySelector('#h2p-size').value === 'letter' ? [612, 792] : [595.28, 841.89];
       const baseSize = parseFloat(body.querySelector('#h2p-fsize').value) || 11;
       const margin = 52;
       const maxW = pw - margin * 2;
+      const textColor = rgb(0.08, 0.1, 0.1);
 
       let page = doc.addPage([pw, ph]);
       let y = ph - margin;
@@ -301,48 +310,65 @@ SSpdfcraft converts your Markdown, HTML, or plain text into a clean multi-page P
         }
       };
 
+      const missingChars = new Set();
       const rawLines = raw.replace(/\r\n/g, '\n').split('\n');
       for (const rawLine of rawLines) {
-        const clean = rawLine.replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
+        // Normalize tabs to spaces and strip only ASCII control chars; never strip Unicode text
+        const clean = rawLine
+          .replace(/\t/g, '    ')
+          .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
         if (!clean.trim()) {
           y -= baseSize * 0.9;
           ensureSpace(baseSize);
           continue;
         }
 
-        let font = fontReg;
+        let fontSet = fontSetReg;
         let size = baseSize;
         let text = clean;
         if (clean.startsWith('# ')) {
-          font = fontBold;
+          fontSet = fontSetBold;
           size = baseSize + 8;
           text = clean.slice(2).trim();
           y -= 6;
         } else if (clean.startsWith('## ')) {
-          font = fontBold;
+          fontSet = fontSetBold;
           size = baseSize + 4;
           text = clean.slice(3).trim();
           y -= 4;
         } else if (clean.startsWith('### ')) {
-          font = fontBold;
+          fontSet = fontSetBold;
           size = baseSize + 2;
           text = clean.slice(4).trim();
         } else if (clean.startsWith('- ') || clean.startsWith('* ')) {
           text = '  • ' + clean.slice(2).trim();
         }
 
-        const wrapped = wrapText(text, font, size, maxW);
+        const { lines: wrapped, missingChars: lineMissing } = wrapShapedText(fontSet, text, size, maxW);
+        for (const ch of lineMissing) missingChars.add(ch);
         for (const wline of wrapped) {
           ensureSpace(size * 1.45);
-          page.drawText(wline, { x: margin, y: y - size, size, font, color: rgb(0.08, 0.1, 0.1) });
+          const res = drawShapedText(page, fontSet, wline, {
+            x: margin,
+            y: y - size,
+            size,
+            color: textColor,
+            align: 'left',
+            actualText: true,
+          });
+          for (const ch of res.missingChars) missingChars.add(ch);
           y -= size * 1.45;
         }
+      }
+
+      if (missingChars.size > 0) {
+        warnUnsupportedChars(Array.from(missingChars), showToast);
       }
 
       doc.setTitle(titleIn.value || 'Document');
       const outBytes = await doc.save();
       const blob = new Blob([outBytes], { type: 'application/pdf' });
-      const safeStem = (titleIn.value || 'document').replace(/[^a-z0-9-_ ]/gi, '_').trim() || 'document';
+      const safeStem = (titleIn.value || 'document').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim() || 'document';
       renderResultBanner(outEl, {
         blob,
         bytes: outBytes,
@@ -354,23 +380,6 @@ SSpdfcraft converts your Markdown, HTML, or plain text into a clean multi-page P
       showToast('Convert to PDF failed: ' + err.message, 'error');
     }
   });
-}
-
-function wrapText(text, font, size, maxWidth) {
-  const words = text.split(/\s+/);
-  const lines = [];
-  let cur = '';
-  for (const w of words) {
-    const test = cur ? `${cur} ${w}` : w;
-    if (font.widthOfTextAtSize(test, size) <= maxWidth) {
-      cur = test;
-    } else {
-      if (cur) lines.push(cur);
-      cur = w;
-    }
-  }
-  if (cur) lines.push(cur);
-  return lines.length ? lines : [''];
 }
 
 // ============================================================================

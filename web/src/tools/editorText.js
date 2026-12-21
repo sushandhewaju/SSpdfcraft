@@ -1,5 +1,10 @@
-import { StandardFonts } from 'pdf-lib';
 import { hexToRgb } from '../utils/pdfEngine.js';
+import {
+  getFontSet,
+  drawShapedText,
+  isWinAnsiText,
+  getStandardPdfFont,
+} from '../utils/pdfFonts.js';
 
 // Shared metrics used identically by DOM preview and PDF export
 export const TEXT_LINE_HEIGHT = 1.25;
@@ -8,9 +13,9 @@ export const TEXT_PAD_Y = 2; // PDF points
 export const TEXT_PLACEHOLDER = 'Type here…';
 
 const FONT_CSS_MAP = {
-  Helvetica: '"Liberation Sans", "Nimbus Sans", Helvetica, Arial, sans-serif',
-  Times: '"Liberation Serif", "Nimbus Roman", "Times New Roman", Times, serif',
-  Courier: '"Liberation Mono", "Nimbus Mono PS", "Courier New", Courier, monospace',
+  Helvetica: '"SSNotoSans", "SSNotoSansDevanagari", "Liberation Sans", "Nimbus Sans", Helvetica, Arial, sans-serif',
+  Times: '"Liberation Serif", "Nimbus Roman", "Times New Roman", Times, "SSNotoSansDevanagari", serif',
+  Courier: '"Liberation Mono", "Nimbus Mono PS", "Courier New", Courier, "SSNotoSansDevanagari", monospace',
 };
 
 /**
@@ -265,66 +270,59 @@ export function createTextObjectElement({
 }
 
 /**
- * Draws a text object onto a pdf-lib page using the exact shared metrics
+ * Draws a text object onto a pdf-lib page using the shared font helper and metrics
  * (TEXT_PAD_X, TEXT_PAD_Y, TEXT_LINE_HEIGHT, getBaselineOffset) so preview matches export.
+ * Never silently drops or replaces characters with '?'; returns any unsupported characters.
  */
-export async function drawTextObjectToPdfPage({ outDoc, page, obj, dim, fontCache }) {
-  const text = String(obj.text || '');
-  if (!text.trim()) return;
+export async function drawTextObjectToPdfPage({ outDoc, page, obj, dim }) {
+  const text = String(obj.text || '').replace(/\r\n/g, '\n');
+  if (!text.trim()) return { missingChars: [] };
 
   const { width: pW, height: pH } = page.getSize();
   const sx = pW / dim.widthPt;
   const sy = pH / dim.heightPt;
 
-  const font = await getStandardFont(outDoc, fontCache, obj.fontFamily, obj.bold, obj.italic);
   const fontSize = obj.fontSize * sy;
   const lineStep = fontSize * TEXT_LINE_HEIGHT;
   const baselineOffset = getBaselineOffset(obj.fontFamily, fontSize);
   const color = hexToRgb(obj.color);
+  const baseX = (obj.x + TEXT_PAD_X) * sx;
+  const firstLineY = pH - (obj.y + TEXT_PAD_Y) * sy - baselineOffset;
 
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
-  lines.forEach((line, idx) => {
-    const safeLine = line.replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
-    if (!safeLine) return;
-    page.drawText(safeLine, {
-      x: (obj.x + TEXT_PAD_X) * sx,
-      y: pH - (obj.y + TEXT_PAD_Y) * sy - baselineOffset - idx * lineStep,
-      size: fontSize,
-      font,
-      color,
+  const needsSpecialStandardStyle =
+    (obj.fontFamily === 'Times' || obj.fontFamily === 'Courier' || obj.italic) &&
+    isWinAnsiText(text);
+
+  if (needsSpecialStandardStyle) {
+    const stdFont = await getStandardPdfFont(outDoc, {
+      family: obj.fontFamily,
+      bold: obj.bold,
+      italic: obj.italic,
     });
-  });
-}
-
-async function getStandardFont(outDoc, fontCache, family, bold, italic) {
-  const key = `${family}-${bold ? 'B' : ''}${italic ? 'I' : ''}`;
-  if (fontCache[key]) return fontCache[key];
-  let sf = StandardFonts.Helvetica;
-  if (family === 'Helvetica') {
-    sf = bold && italic
-      ? StandardFonts.HelveticaBoldOblique
-      : bold
-      ? StandardFonts.HelveticaBold
-      : italic
-      ? StandardFonts.HelveticaOblique
-      : StandardFonts.Helvetica;
-  } else if (family === 'Times') {
-    sf = bold && italic
-      ? StandardFonts.TimesRomanBoldItalic
-      : bold
-      ? StandardFonts.TimesRomanBold
-      : italic
-      ? StandardFonts.TimesRomanItalic
-      : StandardFonts.TimesRoman;
-  } else if (family === 'Courier') {
-    sf = bold && italic
-      ? StandardFonts.CourierBoldOblique
-      : bold
-      ? StandardFonts.CourierBold
-      : italic
-      ? StandardFonts.CourierOblique
-      : StandardFonts.Courier;
+    const lines = text.split('\n');
+    lines.forEach((line, idx) => {
+      if (!line) return;
+      page.drawText(line, {
+        x: baseX,
+        y: firstLineY - idx * lineStep,
+        size: fontSize,
+        font: stdFont,
+        color,
+      });
+    });
+    return { missingChars: [] };
   }
-  fontCache[key] = await outDoc.embedFont(sf);
-  return fontCache[key];
+
+  const fontSet = await getFontSet(outDoc, { bold: !!obj.bold });
+  const res = drawShapedText(page, fontSet, text, {
+    x: baseX,
+    y: firstLineY,
+    size: fontSize,
+    color,
+    lineHeight: TEXT_LINE_HEIGHT,
+    align: 'left',
+    verticalAlign: 'baseline',
+    actualText: true,
+  });
+  return { missingChars: res.missingChars };
 }
