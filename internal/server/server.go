@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -64,7 +66,57 @@ func New(staticFS fs.FS, autoShutdown bool, shutdownFn func()) http.Handler {
 		fileServer.ServeHTTP(w, r)
 	})
 
-	return mux
+	return localSecurityMiddleware(mux)
+}
+
+func isAllowedLocalHost(hostport string) bool {
+	if hostport == "" {
+		return false
+	}
+	host := hostport
+	if strings.Contains(hostport, ":") {
+		h, port, err := net.SplitHostPort(hostport)
+		if err != nil || port == "" {
+			return false
+		}
+		host = h
+	}
+	return strings.EqualFold(host, "127.0.0.1") || strings.EqualFold(host, "localhost")
+}
+
+func isSameOrigin(originHeader, requestHost string) bool {
+	u, err := url.Parse(originHeader)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, requestHost)
+}
+
+func localSecurityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedLocalHost(r.Host) {
+			writeError(w, http.StatusForbidden, "forbidden host")
+			return
+		}
+		if r.Method == http.MethodPost {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				if !isSameOrigin(origin, r.Host) {
+					writeError(w, http.StatusForbidden, "forbidden origin")
+					return
+				}
+			} else if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+				writeError(w, http.StatusForbidden, "forbidden cross-site request")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
