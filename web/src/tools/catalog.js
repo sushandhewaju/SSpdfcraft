@@ -214,6 +214,15 @@ export const TOOLS = [
     keywords: 'extract text copy txt plain',
   },
   {
+    id: 'ocr',
+    name: 'OCR PDF',
+    short: 'OCR PDF',
+    desc: 'Add an invisible, selectable text layer to scanned PDF pages — 100% offline.',
+    category: 'convert',
+    icon: 'text',
+    keywords: 'ocr scan scanned searchable text layer recognize tesseract',
+  },
+  {
     id: 'extract-images',
     name: 'Extract Embedded Images',
     short: 'Extract Images',

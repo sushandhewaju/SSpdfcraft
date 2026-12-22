@@ -36,6 +36,7 @@ import {
   mountCompareTool,
   mountRepairInspectTool,
 } from './tools/securityInspectTools.js';
+import { mountOcrTool } from './tools/ocrTool.js';
 
 const mainEl = document.getElementById('main-content');
 const megaMenu = document.getElementById('mega-menu');
@@ -344,6 +345,8 @@ export function openTool(toolId, initialPdf = null) {
       return mountPdfToImagesTool(mainEl, ctx);
     case 'pdf-to-text':
       return mountPdfToTextTool(mainEl, ctx);
+    case 'ocr':
+      return mountOcrTool(mainEl, ctx);
     case 'extract-images':
       return mountExtractImagesTool(mainEl, ctx);
     case 'pdf-to-word':

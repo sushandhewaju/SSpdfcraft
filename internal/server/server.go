@@ -1,6 +1,7 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -63,10 +65,83 @@ func New(staticFS fs.FS, autoShutdown bool, shutdownFn func()) http.Handler {
 		if strings.HasSuffix(r.URL.Path, ".mjs") {
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		}
+		if servePrecompressedGzip(staticFS, w, r) {
+			return
+		}
 		fileServer.ServeHTTP(w, r)
 	})
 
 	return localSecurityMiddleware(mux)
+}
+
+func contentTypeForPath(cleanPath string) string {
+	switch strings.ToLower(path.Ext(cleanPath)) {
+	case ".wasm":
+		return "application/wasm"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	default:
+		if ct := mime.TypeByExtension(filepath.Ext(cleanPath)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
+}
+
+// servePrecompressedGzip checks whether a requested static file is stored only
+// as <path>.gz in staticFS (to keep the embedded exe smaller). If the exact
+// file exists (e.g. .traineddata.gz), it returns false so FileServer serves it
+// verbatim without setting Content-Encoding: gzip.
+func servePrecompressedGzip(staticFS fs.FS, w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if clean == "" || clean == "." || strings.HasSuffix(clean, ".gz") {
+		return false
+	}
+	if _, err := fs.Stat(staticFS, clean); err == nil {
+		return false
+	}
+	gzPath := clean + ".gz"
+	info, err := fs.Stat(staticFS, gzPath)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	data, err := fs.ReadFile(staticFS, gzPath)
+	if err != nil {
+		return false
+	}
+
+	w.Header().Set("Content-Type", contentTypeForPath(clean))
+	w.Header().Add("Vary", "Accept-Encoding")
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+		return true
+	}
+
+	gr, err := gzip.NewReader(strings.NewReader(string(data)))
+	if err != nil {
+		return false
+	}
+	defer gr.Close()
+	raw, err := io.ReadAll(gr)
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
+	return true
 }
 
 func isAllowedLocalHost(hostport string) bool {

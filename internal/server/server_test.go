@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -125,3 +126,74 @@ func TestPostOriginValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPrecompressedGzipStaticAssets(t *testing.T) {
+	gzipBytes := func(raw []byte) []byte {
+		var buf bytes.Buffer
+		gw := gzip.NewWriter(&buf)
+		_, _ = gw.Write(raw)
+		_ = gw.Close()
+		return buf.Bytes()
+	}
+
+	rawWasm := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
+	gzWasm := gzipBytes(rawWasm)
+	gzModel := gzipBytes([]byte("traineddata-payload"))
+
+	staticFS := fstest.MapFS{
+		"ocr/core.wasm.gz":                 &fstest.MapFile{Data: gzWasm},
+		"ocr/tessdata/eng.traineddata.gz":  &fstest.MapFile{Data: gzModel},
+	}
+	h := New(staticFS, false, nil)
+
+	// 1. Client accepting gzip gets Content-Encoding: gzip and application/wasm
+	reqGz := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/ocr/core.wasm", nil)
+	reqGz.Host = "127.0.0.1:8787"
+	reqGz.Header.Set("Accept-Encoding", "gzip, deflate")
+	recGz := httptest.NewRecorder()
+	h.ServeHTTP(recGz, reqGz)
+	if recGz.Code != http.StatusOK {
+		t.Fatalf("expected 200 for gzipped wasm, got %d", recGz.Code)
+	}
+	if recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip, got %q", recGz.Header().Get("Content-Encoding"))
+	}
+	if recGz.Header().Get("Content-Type") != "application/wasm" {
+		t.Fatalf("expected Content-Type: application/wasm, got %q", recGz.Header().Get("Content-Type"))
+	}
+	if !bytes.Equal(recGz.Body.Bytes(), gzWasm) {
+		t.Fatalf("expected gzipped bytes verbatim")
+	}
+
+	// 2. Client not accepting gzip gets decompressed raw bytes
+	reqRaw := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/ocr/core.wasm", nil)
+	reqRaw.Host = "127.0.0.1:8787"
+	recRaw := httptest.NewRecorder()
+	h.ServeHTTP(recRaw, reqRaw)
+	if recRaw.Code != http.StatusOK {
+		t.Fatalf("expected 200 for raw fallback wasm, got %d", recRaw.Code)
+	}
+	if recRaw.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("expected no Content-Encoding for non-gzip client, got %q", recRaw.Header().Get("Content-Encoding"))
+	}
+	if !bytes.Equal(recRaw.Body.Bytes(), rawWasm) {
+		t.Fatalf("expected decompressed wasm bytes, got %x", recRaw.Body.Bytes())
+	}
+
+	// 3. Literal .traineddata.gz must NOT set Content-Encoding: gzip (tesseract.js gunzips it itself)
+	reqModel := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/ocr/tessdata/eng.traineddata.gz", nil)
+	reqModel.Host = "127.0.0.1:8787"
+	reqModel.Header.Set("Accept-Encoding", "gzip")
+	recModel := httptest.NewRecorder()
+	h.ServeHTTP(recModel, reqModel)
+	if recModel.Code != http.StatusOK {
+		t.Fatalf("expected 200 for traineddata.gz, got %d", recModel.Code)
+	}
+	if recModel.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("expected no Content-Encoding on literal .traineddata.gz, got %q", recModel.Header().Get("Content-Encoding"))
+	}
+	if !bytes.Equal(recModel.Body.Bytes(), gzModel) {
+		t.Fatalf("expected exact .traineddata.gz bytes")
+	}
+}
+
