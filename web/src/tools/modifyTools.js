@@ -18,6 +18,8 @@ import {
 } from '../utils/pdfEngine.js';
 import {
   getFontSet,
+  measureShapedText,
+  wrapShapedText,
   drawShapedText,
   warnUnsupportedChars,
 } from '../utils/pdfFonts.js';
@@ -770,10 +772,85 @@ export function mountWatermarkTool(root, ctx) {
         }
 
         const text = body.querySelector('#wm-text').value || 'WATERMARK';
+        const lineHeight = 1.25;
+        const fitWatermarkLayout = (rawText, requestedSize, angleDeg, availHalfW, availHalfH) => {
+          const rad = (angleDeg * Math.PI) / 180;
+          const absCos = Math.abs(Math.cos(rad));
+          const absSin = Math.abs(Math.sin(rad));
+          const measureBounds = (lines, sz) => {
+            let maxW = 0;
+            for (const ln of lines) {
+              const w = measureShapedText(fontSet, ln, sz);
+              if (w > maxW) maxW = w;
+            }
+            const halfW = maxW / 2 + sz * 0.15;
+            const halfH = ((Math.max(1, lines.length) - 1) * sz * lineHeight) / 2 + sz * 0.9;
+            return {
+              rotHalfW: halfW * absCos + halfH * absSin,
+              rotHalfH: halfW * absSin + halfH * absCos,
+            };
+          };
+
+          const baseLines = String(rawText).split(/\r?\n/);
+          const baseBounds = measureBounds(baseLines, requestedSize);
+          if (baseBounds.rotHalfW <= availHalfW && baseBounds.rotHalfH <= availHalfH) {
+            return { text: rawText, size: requestedSize };
+          }
+
+          const minReadableSize = Math.min(requestedSize, 16);
+          const scaleFactor = Math.min(
+            availHalfW / Math.max(1e-4, baseBounds.rotHalfW),
+            availHalfH / Math.max(1e-4, baseBounds.rotHalfH)
+          ) * 0.98;
+          const scaledSize = requestedSize * scaleFactor;
+          if (scaledSize >= minReadableSize) {
+            return { text: rawText, size: scaledSize };
+          }
+
+          // Scaling single-line text down would drop below readable minimum: wrap onto lines instead.
+          const candidateSizes = [];
+          for (let sz = requestedSize; sz > minReadableSize + 0.5; sz *= 0.9) {
+            candidateSizes.push(sz);
+          }
+          candidateSizes.push(minReadableSize);
+          for (let sz = minReadableSize * 0.9; sz >= 6; sz *= 0.88) {
+            candidateSizes.push(sz);
+          }
+
+          for (const trySize of candidateSizes) {
+            for (let n = 2; n <= 16; n++) {
+              const estHalfH = ((n - 1) * trySize * lineHeight) / 2 + trySize * 0.9;
+              if (estHalfH * absSin >= availHalfW || estHalfH * absCos >= availHalfH) break;
+              const boundX = absCos > 1e-4 ? (availHalfW - estHalfH * absSin) / absCos : Infinity;
+              const boundY = absSin > 1e-4 ? (availHalfH - estHalfH * absCos) / absSin : Infinity;
+              const maxLineW = 2 * (Math.min(boundX, boundY) - trySize * 0.15);
+              if (!Number.isFinite(maxLineW) || maxLineW <= trySize * 1.5) continue;
+              const { lines } = wrapShapedText(fontSet, rawText, trySize, maxLineW);
+              const b = measureBounds(lines, trySize);
+              if (b.rotHalfW <= availHalfW && b.rotHalfH <= availHalfH) {
+                return { text: lines.join('\n'), size: trySize };
+              }
+            }
+          }
+
+          const fallbackW = Math.max(24, Math.min(availHalfW, availHalfH) * 1.5);
+          const { lines } = wrapShapedText(fontSet, rawText, 6, fallbackW);
+          return { text: lines.join('\n'), size: 6 };
+        };
+
         const missingChars = new Set();
         for (const pg of doc.getPages()) {
-          const { width, height } = pg.getSize();
-          const drawAt = (cx, cy) => {
+          const sizeObj = pg.getSize();
+          const crop = typeof pg.getCropBox === 'function' ? pg.getCropBox() : null;
+          const boxX = crop && crop.width > 0 ? crop.x : 0;
+          const boxY = crop && crop.height > 0 ? crop.y : 0;
+          const boxW = crop && crop.width > 0 ? crop.width : sizeObj.width;
+          const boxH = crop && crop.height > 0 ? crop.height : sizeObj.height;
+          const pageRot = (((pg.getRotation?.().angle ?? 0) % 360) + 360) % 360;
+          const effectiveAngle = angle + pageRot;
+          const margin = Math.max(20, Math.min(boxW, boxH) * 0.04);
+
+          const drawAt = (cx, cy, maxHalfW = null, maxHalfH = null) => {
             if (embeddedImg) {
               const targetW = size * 3;
               const targetH = (embeddedImg.height / embeddedImg.width) * targetW;
@@ -783,18 +860,24 @@ export function mountWatermarkTool(root, ctx) {
                 width: targetW,
                 height: targetH,
                 opacity,
-                rotate: degrees(angle),
+                rotate: degrees(effectiveAngle),
               });
             } else {
-              const res = drawShapedText(pg, fontSet, text, {
+              const edgeHalfW = Math.max(16, Math.min(cx - (boxX + margin), boxX + boxW - margin - cx));
+              const edgeHalfH = Math.max(16, Math.min(cy - (boxY + margin), boxY + boxH - margin - cy));
+              const availHalfW = maxHalfW != null ? Math.min(edgeHalfW, maxHalfW) : edgeHalfW;
+              const availHalfH = maxHalfH != null ? Math.min(edgeHalfH, maxHalfH) : edgeHalfH;
+              const fitted = fitWatermarkLayout(text, size, effectiveAngle, availHalfW, availHalfH);
+              const res = drawShapedText(pg, fontSet, fitted.text, {
                 x: cx,
                 y: cy,
-                size,
+                size: fitted.size,
                 color,
                 opacity,
-                angle,
+                angle: effectiveAngle,
                 align: 'center',
                 verticalAlign: 'middle',
+                lineHeight,
                 actualText: true,
               });
               for (const ch of res.missingChars) missingChars.add(ch);
@@ -802,17 +885,17 @@ export function mountWatermarkTool(root, ctx) {
           };
 
           if (pos === 'tile') {
-            for (let gx = width * 0.2; gx < width; gx += width * 0.45) {
-              for (let gy = height * 0.18; gy < height; gy += height * 0.32) {
-                drawAt(gx, gy);
+            for (let gx = boxX + boxW * 0.2; gx < boxX + boxW - margin; gx += boxW * 0.45) {
+              for (let gy = boxY + boxH * 0.18; gy < boxY + boxH - margin; gy += boxH * 0.32) {
+                drawAt(gx, gy, boxW * 0.2, boxH * 0.14);
               }
             }
           } else if (pos === 'top-right') {
-            drawAt(width * 0.76, height * 0.88);
+            drawAt(boxX + boxW * 0.76, boxY + boxH * 0.88);
           } else if (pos === 'bottom-right') {
-            drawAt(width * 0.76, height * 0.12);
+            drawAt(boxX + boxW * 0.76, boxY + boxH * 0.12);
           } else {
-            drawAt(width / 2, height / 2);
+            drawAt(boxX + boxW / 2, boxY + boxH / 2);
           }
         }
 

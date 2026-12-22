@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -178,3 +178,104 @@ test('watermark warns on unsupported emoji characters and never drops them silen
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+function parsePpm(buf) {
+  let pos = 0;
+  const readToken = () => {
+    while (pos < buf.length) {
+      const b = buf[pos];
+      if (b === 0x23) { // '#' comment
+        while (pos < buf.length && buf[pos] !== 0x0a) pos++;
+      } else if (b <= 0x20) {
+        pos++;
+      } else {
+        break;
+      }
+    }
+    const start = pos;
+    while (pos < buf.length && buf[pos] > 0x20) pos++;
+    return buf.subarray(start, pos).toString('ascii');
+  };
+  const magic = readToken();
+  if (magic !== 'P6') throw new Error(`Expected P6 PPM, got ${magic}`);
+  const width = parseInt(readToken(), 10);
+  const height = parseInt(readToken(), 10);
+  readToken(); // maxval (255)
+  pos += 1; // single whitespace byte before raw RGB data
+  return { width, height, pixels: buf.subarray(pos) };
+}
+
+test('long mixed Nepali + English watermark fits A4 portrait, A4 landscape, and rotated pages without touching edges', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-wm-fit-'));
+  const inputPdf = path.join(tmpDir, 'three-orientations.pdf');
+  const outputPdf = path.join(tmpDir, 'watermarked-fit.pdf');
+  const longText = 'नेपाल सरकार गोप्य दस्तावेज CONFIDENTIAL — काठमाडौं विश्वविद्यालय Kathmandu University 2026';
+
+  try {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]); // Page 1: A4 portrait
+    doc.addPage([841.89, 595.28]); // Page 2: A4 landscape
+    const p3 = doc.addPage([595.28, 841.89]); // Page 3: A4 portrait with /Rotate 90
+    p3.setRotation(degrees(90));
+    await fs.writeFile(inputPdf, await doc.save());
+
+    await page.goto('/');
+    await page.locator('[data-tool-id="watermark"]').click();
+    await page.locator('#sp-single-drop input[type="file"]').setInputFiles(inputPdf);
+    await expect(page.locator('#wm-text')).toBeVisible();
+
+    await page.locator('#wm-text').fill(longText);
+    await page.locator('#wm-size').fill('54');
+    await page.locator('#wm-angle').fill('45');
+    await page.locator('#wm-opacity').fill('0.8');
+
+    await page.locator('#wm-run').click();
+    await expect(page.locator('#res-download-btn')).toBeVisible({ timeout: 20000 });
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#res-download-btn').click(),
+    ]);
+    await download.saveAs(outputPdf);
+
+    // Verify all key words survived in /ActualText
+    const pdftotextOut = await runPdftotext(outputPdf);
+    expect(pdftotextOut).toContain('नेपाल');
+    expect(pdftotextOut).toContain('CONFIDENTIAL');
+    expect(pdftotextOut).toContain('Kathmandu');
+
+    // Render every page to PPM at 150 DPI and assert no non-white pixels touch the page edges
+    const ppmPrefix = path.join(tmpDir, 'page');
+    await execFileAsync('pdftoppm', ['-r', '150', outputPdf, ppmPrefix]);
+
+    const borderPx = 4;
+    for (let p = 1; p <= 3; p++) {
+      const ppmBuf = await fs.readFile(`${ppmPrefix}-${p}.ppm`);
+      const { width, height, pixels } = parsePpm(ppmBuf);
+      let edgeNonWhite = 0;
+      let totalNonWhite = 0;
+
+      for (let y = 0; y < height; y++) {
+        const isEdgeY = y < borderPx || y >= height - borderPx;
+        for (let x = 0; x < width; x++) {
+          const idx = (y * width + x) * 3;
+          const r = pixels[idx];
+          const g = pixels[idx + 1];
+          const b = pixels[idx + 2];
+          if (r < 250 || g < 250 || b < 250) {
+            totalNonWhite++;
+            if (isEdgeY || x < borderPx || x >= width - borderPx) {
+              edgeNonWhite++;
+            }
+          }
+        }
+      }
+
+      expect(totalNonWhite, `Page ${p} should have visible watermark ink`).toBeGreaterThan(500);
+      expect(edgeNonWhite, `Page ${p} (${width}x${height}) had ${edgeNonWhite} non-white pixels touching the edges`).toBe(0);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
