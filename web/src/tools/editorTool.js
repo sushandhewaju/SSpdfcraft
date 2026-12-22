@@ -1709,7 +1709,6 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         });
         state.objects.push(obj);
         state.selectedId = obj.id;
-        state.tool = 'select';
         renderPageObjects(pageNum, obj.id);
         updateToolButtons();
         return;
@@ -3109,6 +3108,13 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     }
 
     if (isTyping) return;
+
+    if (e.key === 'Escape' && state.tool !== 'select') {
+      e.preventDefault();
+      state.tool = 'select';
+      updateToolButtons();
+      return;
+    }
 
     if (mod && keyLower === 'z' && !e.shiftKey) {
       e.preventDefault();

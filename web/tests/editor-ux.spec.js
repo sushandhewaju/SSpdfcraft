@@ -197,8 +197,9 @@ test('editor floating toolbar, duplicate, copy/paste, rotate, nudge, alignment g
     await floatingToolbar.locator('[data-ft-action="duplicate"]').click();
     await expect(page1.locator('.ed-obj-text-wrap')).toHaveCount(2);
 
-    // 6. Copy & Paste onto Page 2 via keyboard shortcuts (Ctrl+C, scroll to Page 2, Ctrl+V)
+    // 6. Copy & Paste onto Page 2 via keyboard shortcuts (Ctrl+C, exit Text tool, scroll to Page 2, Ctrl+V)
     await page.keyboard.press('Control+c');
+    await page.keyboard.press('Escape');
     const page2 = page.locator('.editor-page-wrap[data-page="2"]');
     await page2.evaluate((el) => el.scrollIntoView({ block: 'start' }));
     await expect(page2).toHaveAttribute('data-rendered', 'true');

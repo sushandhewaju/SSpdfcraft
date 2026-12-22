@@ -216,6 +216,10 @@ export function createTextObjectElement({
     if (wrap.contains(e.target)) return;
     if (e.target.closest?.('#ed-propbar') || e.target.closest?.('.ed-floating-toolbar')) return;
     finishEditing();
+    if (e.target.classList?.contains('editor-overlay-canvas')) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
   };
 
   const onEditKeyDown = (e) => {

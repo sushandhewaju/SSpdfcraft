@@ -137,3 +137,99 @@ test('text tool: edit/drag lifecycle, in-place size change, two lines export wit
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('text tool stays active across multiple placements, click-away finishes first, Esc exits when idle', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-text-multi-'));
+  const inputPdf = path.join(tmpDir, 'blank.pdf');
+  const outputPdf = path.join(tmpDir, 'text-multi-output.pdf');
+
+  try {
+    await createBlankPdf(inputPdf);
+
+    await page.goto('/');
+    await page.locator('.quick-nav [data-tool="edit"]').click();
+    await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+
+    const pageWrap = page.locator('.editor-page-wrap[data-page="1"]');
+    await expect(pageWrap.locator('.editor-overlay-canvas')).toBeVisible();
+    const pageBox = await pageWrap.boundingBox();
+    expect(pageBox).not.toBeNull();
+    const scale = pageBox.width / PAGE_W;
+
+    const textToolBtn = page.locator('[data-ed-tool="text"]');
+    const selectToolBtn = page.locator('[data-ed-tool="select"]');
+
+    // Select the Text tool ONCE
+    await textToolBtn.click();
+    await expect(textToolBtn).toHaveClass(/active/);
+
+    const boxes = [
+      { label: 'Alpha Box', xPt: 60, yPt: 80 },
+      { label: 'Beta Box', xPt: 180, yPt: 180 },
+      { label: 'Gamma Box', xPt: 300, yPt: 280 },
+    ];
+    const expectedPos = [];
+
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      await page.mouse.click(pageBox.x + b.xPt * scale, pageBox.y + b.yPt * scale);
+
+      const currentWrap = pageWrap.locator('.ed-obj-text-wrap').nth(i);
+      const currentEditor = currentWrap.locator('.ed-obj-text-editor');
+      await expect(currentEditor).toHaveAttribute('contenteditable', 'true');
+      await expect(textToolBtn).toHaveClass(/active/);
+
+      await page.keyboard.type(b.label);
+
+      // Click away on empty page: must finish editing WITHOUT immediately creating a new box
+      await page.mouse.click(pageBox.x + 420 * scale, pageBox.y + 80 * scale);
+      await expect(currentEditor).toHaveAttribute('contenteditable', 'false');
+      await expect(pageWrap.locator('.ed-obj-text-wrap')).toHaveCount(i + 1);
+      await expect(textToolBtn).toHaveClass(/active/);
+
+      const wb = await currentWrap.boundingBox();
+      expect(wb).not.toBeNull();
+      const leftPt = (wb.x - pageBox.x) / scale;
+      const topPt = (wb.y - pageBox.y) / scale;
+      const fontSize = 16; // default editor font size
+      expectedPos.push({
+        label: b.label,
+        x: leftPt + TEXT_PAD_X,
+        y: PAGE_H - (topPt + TEXT_PAD_Y) - HELVETICA_BASELINE_RATIO * fontSize,
+      });
+    }
+
+    // Placing an empty box and clicking away removes it while keeping Text tool active
+    await page.mouse.click(pageBox.x + 80 * scale, pageBox.y + 340 * scale);
+    await expect(pageWrap.locator('.ed-obj-text-wrap')).toHaveCount(4);
+    await page.mouse.click(pageBox.x + 420 * scale, pageBox.y + 80 * scale);
+    await expect(pageWrap.locator('.ed-obj-text-wrap')).toHaveCount(3);
+    await expect(textToolBtn).toHaveClass(/active/);
+
+    // Pressing Esc with no box being edited switches back to Select
+    await page.keyboard.press('Escape');
+    await expect(selectToolBtn).toHaveClass(/active/);
+    await expect(textToolBtn).not.toHaveClass(/active/);
+
+    // Save & download the PDF
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#ed-apply-btn').click(),
+    ]);
+    await download.saveAs(outputPdf);
+
+    const outBytes = await fs.readFile(outputPdf);
+    const items = await extractTextItems(outBytes);
+    expect(items).toHaveLength(3);
+
+    for (const exp of expectedPos) {
+      const match = items.find((it) => it.str === exp.label);
+      expect(match, `expected "${exp.label}" in output PDF`).toBeDefined();
+      expect(Math.abs(match.x - exp.x)).toBeLessThan(2);
+      expect(Math.abs(match.y - exp.y)).toBeLessThan(2);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
