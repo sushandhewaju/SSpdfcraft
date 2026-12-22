@@ -17,6 +17,7 @@ import {
   escapeHtml,
 } from '../utils/pdfEngine.js';
 import { remapInternalLinksAfterPageCopy } from './editorLinks.js';
+import { deduplicateFormFieldsAfterPageCopy } from './editorForms.js';
 
 function formatLinkRemapNote({ remappedCount, droppedCount }) {
   const parts = [];
@@ -31,6 +32,15 @@ function formatLinkRemapNote({ remappedCount, droppedCount }) {
     );
   }
   return parts.length ? ` · ${parts.join(', ')}` : '';
+}
+
+function formatFormDedupeNote({ renamedCount, renamedPairs }) {
+  if (!renamedCount) return '';
+  const sample = renamedPairs.slice(0, 3).map((p) => `${p.from} → ${p.to}`).join(', ');
+  const suffix = renamedCount > 3 ? `, +${renamedCount - 3} more` : '';
+  const msg = `renamed ${renamedCount} duplicate form field${renamedCount === 1 ? '' : 's'} (${sample}${suffix})`;
+  showToast(`Form fields: ${msg}.`, 'info');
+  return ` · ${msg}`;
 }
 
 // ============================================================================
@@ -177,6 +187,7 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
         }
       }
       const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(merged, pageMap));
+      const formNote = formatFormDedupeNote(deduplicateFormFieldsAfterPageCopy(merged, pageMap));
       prog.update(96, 'Finalizing PDF…');
       const outBytes = await merged.save();
       prog.remove();
@@ -186,7 +197,7 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
         blob,
         bytes: outBytes,
         filename: outName,
-        stats: `Merged ${files.length} files into ${merged.getPageCount()} pages (${formatBytes(blob.size)})${linkNote}`,
+        stats: `Merged ${files.length} files into ${merged.getPageCount()} pages (${formatBytes(blob.size)})${linkNote}${formNote}`,
         onChainTool,
       });
     } catch (err) {
@@ -364,6 +375,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
           }
         }
         const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
+        const formNote = formatFormDedupeNote(deduplicateFormFieldsAfterPageCopy(outDoc, pageMap));
         const outBytes = await outDoc.save();
         const blob = new Blob([outBytes], { type: 'application/pdf' });
         const outName = `${stripPdfExt(filename)}-organized.pdf`;
@@ -371,7 +383,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
           blob,
           bytes: outBytes,
           filename: outName,
-          stats: `Saved ${kept.length} pages (${formatBytes(blob.size)})${linkNote}`,
+          stats: `Saved ${kept.length} pages (${formatBytes(blob.size)})${linkNote}${formNote}`,
           onChainTool,
         });
       } catch (err) {
@@ -898,13 +910,14 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
         }
       }
       const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
+      const formNote = formatFormDedupeNote(deduplicateFormFieldsAfterPageCopy(outDoc, pageMap));
       const outBytes = await outDoc.save();
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       renderResultBanner(outEl, {
         blob,
         bytes: outBytes,
         filename: `${stripPdfExt(fileA.name)}-mixed.pdf`,
-        stats: `Interleaved ${outDoc.getPageCount()} pages (${formatBytes(blob.size)})${linkNote}`,
+        stats: `Interleaved ${outDoc.getPageCount()} pages (${formatBytes(blob.size)})${linkNote}${formNote}`,
         onChainTool,
       });
     } catch (err) {

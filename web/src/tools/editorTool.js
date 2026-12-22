@@ -33,6 +33,14 @@ import {
   applyLinksToPdfDoc,
   remapInternalLinksAfterPageCopy,
 } from './editorLinks.js';
+import {
+  extractExistingFormFields,
+  generateUniqueFieldName,
+  generateUniqueRadioOption,
+  validateFormFieldObjects,
+  applyFormFieldsToPdfDoc,
+  parseDropdownOptions,
+} from './editorForms.js';
 
 const SAVED_SIGS_KEY = 'sspdfcraft_saved_signatures_v1';
 const SNAP_TOLERANCE_PX = 6;
@@ -164,20 +172,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   }
 
   // Detect AcroForm fields if present
-  let formFields = [];
-  try {
-    const form = pdfLibDoc.getForm();
-    formFields = form.getFields().map((f) => {
-      const typeName = f.constructor.name;
-      let val = '';
-      if (typeName === 'PDFTextField') val = f.getText() || '';
-      else if (typeName === 'PDFCheckBox') val = f.isChecked();
-      else if (typeName === 'PDFDropdown' || typeName === 'PDFOptionList') val = (f.getSelected() || [])[0] || '';
-      return { name: f.getName(), type: typeName, value: val };
-    });
-  } catch {
-    formFields = [];
-  }
+  const formFields = extractExistingFormFields(pdfLibDoc);
+  const existingFieldNameSet = new Set(formFields.map((f) => f.name));
 
   const state = {
     tool: mode === 'sign' ? 'sign' : 'text',
@@ -208,6 +204,10 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     linkUrl: 'https://',
     linkTargetPage: 1,
     linkShowBorder: false,
+    formFieldKind: 'text',
+    formFontSize: 12,
+    formRadioGroup: 'radio_group_1',
+    formDropdownOptions: 'Option 1, Option 2, Option 3',
     pendingImageDataUrl: null,
     pageDims: {}, // pageNum -> { widthPt, heightPt, exact }
     formValues: Object.fromEntries(formFields.map((f) => [f.name, f.value])),
@@ -237,6 +237,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           <button class="ed-tool-btn" data-ed-tool="select" title="Select & Move">Select</button>
           <button class="ed-tool-btn" data-ed-tool="text" title="Add Text">Text</button>
           <button class="ed-tool-btn" data-ed-tool="link" title="Add or Edit Web / Page Links">Link</button>
+          <button class="ed-tool-btn" data-ed-tool="form" title="Add Interactive Form Fields (Text, Checkbox, Radio, Dropdown)">Form</button>
           <button class="ed-tool-btn" data-ed-tool="whiteout" title="Whiteout (cover-only — does not remove underlying text)">Whiteout (Cover)</button>
           <button class="ed-tool-btn" data-ed-tool="redact" title="Permanently redact — rasterizes redacted pages and removes underlying text">Redact</button>
           <button class="ed-tool-btn" data-ed-tool="highlight" title="Highlight Area">Highlight</button>
@@ -340,17 +341,51 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       if (f.type === 'PDFCheckBox') {
         wrap.innerHTML = `
           <label class="checkbox-row">
-            <input type="checkbox" ${state.formValues[f.name] ? 'checked' : ''} />
+            <input type="checkbox" data-fill-field="${escapeHtml(f.name)}" ${state.formValues[f.name] ? 'checked' : ''} />
             <span>${escapeHtml(f.name)}</span>
           </label>
         `;
         wrap.querySelector('input').addEventListener('change', (e) => {
           state.formValues[f.name] = e.target.checked;
         });
+      } else if (f.type === 'PDFRadioGroup') {
+        const optsHtml = (f.options || [])
+          .map(
+            (opt) => `
+              <label class="checkbox-row" style="font-size:12.5px;">
+                <input type="radio" name="ed-fill-radio-${escapeHtml(f.name)}" data-fill-field="${escapeHtml(f.name)}" value="${escapeHtml(opt)}" ${state.formValues[f.name] === opt ? 'checked' : ''} />
+                <span>${escapeHtml(opt)}</span>
+              </label>
+            `
+          )
+          .join('');
+        wrap.innerHTML = `
+          <label>${escapeHtml(f.name)}</label>
+          <div style="display:flex;flex-direction:column;gap:4px;">${optsHtml}</div>
+        `;
+        wrap.querySelectorAll('input[type="radio"]').forEach((inp) => {
+          inp.addEventListener('change', (e) => {
+            if (e.target.checked) state.formValues[f.name] = e.target.value;
+          });
+        });
+      } else if (f.type === 'PDFDropdown') {
+        const optsHtml = [
+          `<option value="">— Select —</option>`,
+          ...(f.options || []).map(
+            (opt) => `<option value="${escapeHtml(opt)}" ${state.formValues[f.name] === opt ? 'selected' : ''}>${escapeHtml(opt)}</option>`
+          ),
+        ].join('');
+        wrap.innerHTML = `
+          <label>${escapeHtml(f.name)}</label>
+          <select class="form-select" data-fill-field="${escapeHtml(f.name)}">${optsHtml}</select>
+        `;
+        wrap.querySelector('select').addEventListener('change', (e) => {
+          state.formValues[f.name] = e.target.value;
+        });
       } else {
         wrap.innerHTML = `
           <label>${escapeHtml(f.name)}</label>
-          <input class="form-input" type="text" value="${escapeHtml(state.formValues[f.name])}" />
+          <input class="form-input" type="text" data-fill-field="${escapeHtml(f.name)}" value="${escapeHtml(state.formValues[f.name])}" />
         `;
         wrap.querySelector('input').addEventListener('input', (e) => {
           state.formValues[f.name] = e.target.value;
@@ -375,6 +410,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       whiteout: 'crosshair',
       redact: 'crosshair',
       link: 'crosshair',
+      form: 'crosshair',
       highlight: 'crosshair',
       draw: 'crosshair',
       shape: 'crosshair',
@@ -665,6 +701,14 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     if (copy.type === 'link') {
       delete copy.origAnnotIndex;
       copy.dirty = true;
+    } else if (copy.type === 'form') {
+      const formObjs = state.objects.filter((o) => o.type === 'form');
+      if (copy.fieldKind === 'radio') {
+        copy.radioValue = generateUniqueRadioOption(copy.fieldName || 'radio_group_1', formObjs);
+        copy.checked = false;
+      } else {
+        copy.fieldName = generateUniqueFieldName(copy.fieldKind || 'field', formObjs, existingFieldNameSet);
+      }
     }
     const dim = state.pageDims[targetPage] || { widthPt: 595, heightPt: 842 };
     const { w, h } = getObjectSizePt(sourceObj);
@@ -806,6 +850,80 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <span id="p-link-error" style="color:var(--danger);font-weight:600;font-size:12px;${urlCheck.ok ? 'display:none;' : ''}">${urlCheck.ok ? '' : escapeHtml(urlCheck.error)}</span>
         <span style="color:var(--text-muted);margin-left:auto;">${sel?.type === 'link' ? 'Edit selected link or drag to move/resize' : 'Drag on a page to place a clickable link'}</span>
       `;
+    } else if (state.tool === 'form' || sel?.type === 'form') {
+      const fKind = sel?.type === 'form' ? sel.fieldKind : state.formFieldKind;
+      const formObjs = state.objects.filter((o) => o.type === 'form');
+      const formCheck = sel?.type === 'form' ? validateFormFieldObjects(formObjs, existingFieldNameSet) : { ok: true };
+      const showErr = sel?.type === 'form' && !formCheck.ok && formCheck.obj?.id === sel.id;
+      if (sel?.type === 'form') {
+        html = `
+          <span class="prop-item"><label>${fKind === 'radio' ? 'Group Name' : 'Field Name'}</label>
+            <input class="prop-input" id="p-form-name" type="text" value="${escapeHtml(sel.fieldName || '')}" style="width:130px;" />
+          </span>
+          ${fKind === 'text' ? `
+            <span class="prop-item"><label>Default</label>
+              <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" placeholder="Default text (Nepali/English)" style="width:155px;" />
+            </span>
+            <span class="prop-item"><label>Size</label>
+              <input class="prop-input" id="p-form-fontsize" type="number" min="6" max="48" value="${sel.fontSize || 12}" style="width:54px;" />
+            </span>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="p-form-multiline" ${sel.multiline ? 'checked' : ''} /><span>Multiline</span>
+            </label>
+          ` : ''}
+          ${fKind === 'checkbox' ? `
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Checked</span>
+            </label>
+          ` : ''}
+          ${fKind === 'radio' ? `
+            <span class="prop-item"><label>Option</label>
+              <input class="prop-input" id="p-form-radio-val" type="text" value="${escapeHtml(sel.radioValue || '')}" style="width:105px;" />
+            </span>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Selected</span>
+            </label>
+          ` : ''}
+          ${fKind === 'dropdown' ? `
+            <span class="prop-item"><label>Options</label>
+              <input class="prop-input" id="p-form-options" type="text" value="${escapeHtml(sel.optionsText || '')}" placeholder="Opt 1, Opt 2" style="width:180px;" />
+            </span>
+            <span class="prop-item"><label>Default</label>
+              <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" style="width:110px;" />
+            </span>
+          ` : ''}
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="p-form-required" ${sel.required ? 'checked' : ''} /><span>Required</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="p-form-readonly" ${sel.readOnly ? 'checked' : ''} /><span>Read-only</span>
+          </label>
+          <span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;${showErr ? '' : 'display:none;'}">${showErr ? escapeHtml(formCheck.error) : ''}</span>
+        `;
+      } else {
+        html = `
+          <span class="prop-item"><label>Field Type</label>
+            <select class="prop-select" id="p-form-kind">
+              <option value="text" ${fKind === 'text' ? 'selected' : ''}>Text Field</option>
+              <option value="checkbox" ${fKind === 'checkbox' ? 'selected' : ''}>Checkbox</option>
+              <option value="radio" ${fKind === 'radio' ? 'selected' : ''}>Radio Button</option>
+              <option value="dropdown" ${fKind === 'dropdown' ? 'selected' : ''}>Dropdown</option>
+            </select>
+          </span>
+          ${fKind === 'radio' ? `
+            <span class="prop-item"><label>Group Name</label>
+              <input class="prop-input" id="p-form-group-default" type="text" value="${escapeHtml(state.formRadioGroup)}" style="width:130px;" />
+            </span>
+          ` : ''}
+          ${fKind === 'dropdown' ? `
+            <span class="prop-item"><label>Options</label>
+              <input class="prop-input" id="p-form-options-default" type="text" value="${escapeHtml(state.formDropdownOptions)}" style="width:200px;" />
+            </span>
+          ` : ''}
+          <span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;display:none;"></span>
+          <span style="color:var(--text-muted);margin-left:auto;">Click or drag on a page to place a ${fKind} field</span>
+        `;
+      }
     } else if (state.tool === 'redact' || sel?.type === 'redact') {
       const rCol = sel?.type === 'redact' ? sel.fill : state.redactColor;
       html = `
@@ -1040,6 +1158,108 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         sel.dirty = true;
         renderPageObjects(sel.page);
       }
+    });
+    const syncFormValidationUI = () => {
+      const formObjs = state.objects.filter((o) => o.type === 'form');
+      const check = validateFormFieldObjects(formObjs, existingFieldNameSet);
+      const errEl = propbar.querySelector('#p-form-error');
+      if (errEl) {
+        if (!check.ok) {
+          errEl.textContent = check.error;
+          errEl.style.display = '';
+        } else {
+          errEl.textContent = '';
+          errEl.style.display = 'none';
+        }
+      }
+      if (sel?.type === 'form') {
+        const el = getSelectedElement(sel);
+        if (el) {
+          el.classList.toggle('invalid', !check.ok && check.obj?.id === sel.id);
+          const badge = el.querySelector('.ed-form-badge');
+          if (badge) {
+            badge.textContent = sel.fieldKind === 'radio'
+              ? `${sel.fieldName || '(unnamed)'}: ${sel.radioValue || '?'}`
+              : (sel.fieldName || '(unnamed)');
+          }
+          const prev = el.querySelector('.ed-form-preview');
+          if (prev) {
+            if (sel.fieldKind === 'text') prev.textContent = sel.defaultValue || 'Text Field';
+            else if (sel.fieldKind === 'checkbox') prev.textContent = sel.checked ? '☑' : '☐';
+            else if (sel.fieldKind === 'radio') prev.textContent = sel.checked ? '◉' : '○';
+            else if (sel.fieldKind === 'dropdown') {
+              const opts = parseDropdownOptions(sel.optionsText);
+              prev.textContent = `${sel.defaultValue || opts[0] || 'Dropdown'} ▾`;
+            }
+          }
+        }
+      }
+    };
+    propbar.querySelector('#p-form-kind')?.addEventListener('change', (e) => {
+      state.formFieldKind = e.target.value;
+      renderPropbar();
+    });
+    propbar.querySelector('#p-form-group-default')?.addEventListener('input', (e) => {
+      state.formRadioGroup = e.target.value;
+    });
+    propbar.querySelector('#p-form-options-default')?.addEventListener('input', (e) => {
+      state.formDropdownOptions = e.target.value;
+    });
+    propbar.querySelector('#p-form-name')?.addEventListener('input', (e) => {
+      if (sel?.type !== 'form') return;
+      sel.fieldName = e.target.value;
+      if (sel.fieldKind === 'radio') state.formRadioGroup = e.target.value;
+      syncFormValidationUI();
+    });
+    propbar.querySelector('#p-form-default')?.addEventListener('input', (e) => {
+      if (sel?.type !== 'form') return;
+      sel.defaultValue = e.target.value;
+      syncFormValidationUI();
+    });
+    propbar.querySelector('#p-form-fontsize')?.addEventListener('change', (e) => {
+      if (sel?.type !== 'form') return;
+      snapshot();
+      sel.fontSize = Math.max(6, Math.min(48, parseInt(e.target.value, 10) || 12));
+      state.formFontSize = sel.fontSize;
+    });
+    propbar.querySelector('#p-form-multiline')?.addEventListener('change', (e) => {
+      if (sel?.type !== 'form') return;
+      snapshot();
+      sel.multiline = e.target.checked;
+    });
+    propbar.querySelector('#p-form-checked')?.addEventListener('change', (e) => {
+      if (sel?.type !== 'form') return;
+      snapshot();
+      if (sel.fieldKind === 'radio' && e.target.checked) {
+        for (const o of state.objects) {
+          if (o.type === 'form' && o.fieldKind === 'radio' && o.fieldName === sel.fieldName && o.id !== sel.id) {
+            o.checked = false;
+            renderPageObjects(o.page);
+          }
+        }
+      }
+      sel.checked = e.target.checked;
+      syncFormValidationUI();
+    });
+    propbar.querySelector('#p-form-radio-val')?.addEventListener('input', (e) => {
+      if (sel?.type !== 'form') return;
+      sel.radioValue = e.target.value;
+      syncFormValidationUI();
+    });
+    propbar.querySelector('#p-form-options')?.addEventListener('input', (e) => {
+      if (sel?.type !== 'form') return;
+      sel.optionsText = e.target.value;
+      syncFormValidationUI();
+    });
+    propbar.querySelector('#p-form-required')?.addEventListener('change', (e) => {
+      if (sel?.type !== 'form') return;
+      snapshot();
+      sel.required = e.target.checked;
+    });
+    propbar.querySelector('#p-form-readonly')?.addEventListener('change', (e) => {
+      if (sel?.type !== 'form') return;
+      snapshot();
+      sel.readOnly = e.target.checked;
     });
     propbar.querySelector('#p-hl-color')?.addEventListener('input', (e) => { state.highlightColor = e.target.value; });
     propbar.querySelectorAll('[data-hl]').forEach((b) => b.addEventListener('click', () => { state.highlightColor = b.dataset.hl; renderPropbar(); }));
@@ -1565,7 +1785,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         return;
       }
 
-      if (['whiteout', 'redact', 'link', 'highlight', 'draw', 'shape'].includes(state.tool)) {
+      if (['whiteout', 'redact', 'link', 'form', 'highlight', 'draw', 'shape'].includes(state.tool)) {
         e.preventDefault();
         isDrawing = true;
         activePointerId = e.pointerId;
@@ -1626,6 +1846,14 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         ctx.strokeStyle = '#2563eb';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 3]);
+        ctx.strokeRect(x, y, w, h);
+        ctx.setLineDash([]);
+      } else if (state.tool === 'form') {
+        ctx.fillStyle = 'rgba(13, 148, 136, 0.14)';
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
         ctx.strokeRect(x, y, w, h);
         ctx.setLineDash([]);
       } else if (state.tool === 'highlight') {
@@ -1708,10 +1936,61 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         return;
       }
 
-      const x = Math.min(startPt.x, pt.x);
-      const y = Math.min(startPt.y, pt.y);
-      const w = Math.abs(pt.x - startPt.x);
-      const h = Math.abs(pt.y - startPt.y);
+      let x = Math.min(startPt.x, pt.x);
+      let y = Math.min(startPt.y, pt.y);
+      let w = Math.abs(pt.x - startPt.x);
+      let h = Math.abs(pt.y - startPt.y);
+
+      if (state.tool === 'form') {
+        const fKind = state.formFieldKind || 'text';
+        const isSmallClick = w < 6 && h < 6;
+        if (isSmallClick) {
+          w = fKind === 'checkbox' || fKind === 'radio' ? 20 : 180;
+          h = fKind === 'checkbox' || fKind === 'radio' ? 20 : 26;
+          x = Math.max(0, startPt.x - (fKind === 'checkbox' || fKind === 'radio' ? w / 2 : 0));
+          y = Math.max(0, startPt.y - h / 2);
+        } else {
+          w = Math.max(16, w);
+          h = Math.max(16, h);
+        }
+        snapshot();
+        const formObjs = state.objects.filter((o) => o.type === 'form');
+        let fieldName;
+        let radioValue = '';
+        if (fKind === 'radio') {
+          fieldName = (state.formRadioGroup || '').trim() || generateUniqueFieldName('radio_group', formObjs, existingFieldNameSet);
+          state.formRadioGroup = fieldName;
+          radioValue = generateUniqueRadioOption(fieldName, formObjs);
+        } else {
+          fieldName = generateUniqueFieldName(fKind, formObjs, existingFieldNameSet);
+        }
+        const obj = {
+          id: nextObjId++,
+          page: pageNum,
+          type: 'form',
+          fieldKind: fKind,
+          fieldName,
+          x,
+          y,
+          w,
+          h,
+          rotation: 0,
+          defaultValue: '',
+          fontSize: state.formFontSize || 12,
+          multiline: false,
+          checked: false,
+          radioValue,
+          optionsText: fKind === 'dropdown' ? state.formDropdownOptions : '',
+          required: false,
+          readOnly: false,
+        };
+        state.objects.push(obj);
+        state.selectedId = obj.id;
+        renderPageObjects(pageNum);
+        renderPropbar();
+        return;
+      }
+
       if (w < 4 && h < 4) return;
 
       snapshot();
@@ -2088,6 +2367,30 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           ? `Page link to Page ${obj.targetPage}`
           : `Web link: ${obj.url || '(empty)'}`;
         el.appendChild(badge);
+      } else if (obj.type === 'form') {
+        el.classList.add('ed-obj-form');
+        el.dataset.fieldKind = obj.fieldKind;
+        el.style.width = `${obj.w * state.scale}px`;
+        el.style.height = `${obj.h * state.scale}px`;
+        const formObjs = state.objects.filter((o) => o.type === 'form');
+        const check = validateFormFieldObjects(formObjs, existingFieldNameSet);
+        if (!check.ok && check.obj?.id === obj.id) el.classList.add('invalid');
+        const badge = document.createElement('span');
+        badge.className = 'ed-form-badge';
+        badge.textContent = obj.fieldKind === 'radio'
+          ? `${obj.fieldName || '(unnamed)'}: ${obj.radioValue || '?'}`
+          : (obj.fieldName || '(unnamed)');
+        el.appendChild(badge);
+        const prev = document.createElement('span');
+        prev.className = 'ed-form-preview';
+        if (obj.fieldKind === 'text') prev.textContent = obj.defaultValue || 'Text Field';
+        else if (obj.fieldKind === 'checkbox') prev.textContent = obj.checked ? '☑' : '☐';
+        else if (obj.fieldKind === 'radio') prev.textContent = obj.checked ? '◉' : '○';
+        else if (obj.fieldKind === 'dropdown') {
+          const opts = parseDropdownOptions(obj.optionsText);
+          prev.textContent = `${obj.defaultValue || opts[0] || 'Dropdown'} ▾`;
+        }
+        el.appendChild(prev);
       } else if (obj.type === 'image') {
         el.style.width = `${obj.w * state.scale}px`;
         el.style.height = `${obj.h * state.scale}px`;
@@ -2117,8 +2420,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         });
       }
 
-      // Rotation handle (not applicable to PDF /Link /Rect annotations)
-      if (obj.type !== 'link') {
+      // Rotation handle (not applicable to PDF /Link or AcroForm /Rect annotations)
+      if (obj.type !== 'link' && obj.type !== 'form') {
         const rotBtn = document.createElement('div');
         rotBtn.className = 'ed-obj-rotate';
         rotBtn.title = 'Drag to rotate (Shift snaps 15°)';
@@ -2146,8 +2449,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       });
       el.appendChild(delBtn);
 
-      // Resize handle for rect, redact, link & image (Pointer Events)
-      if (obj.type === 'rect' || obj.type === 'redact' || obj.type === 'link' || obj.type === 'image') {
+      // Resize handle for rect, redact, link, form & image (Pointer Events)
+      if (obj.type === 'rect' || obj.type === 'redact' || obj.type === 'link' || obj.type === 'form' || obj.type === 'image') {
         const resizer = document.createElement('div');
         resizer.className = 'ed-obj-resize';
         resizer.addEventListener('pointerdown', (e) => {
@@ -2218,7 +2521,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   root.querySelectorAll('[data-ed-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.tool = btn.dataset.edTool;
-      if (state.tool === 'link') {
+      if (state.tool === 'link' || state.tool === 'form') {
         selectObjectInPlace(null);
       }
       updateToolButtons();
@@ -2327,6 +2630,21 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       return;
     }
 
+    const formObjects = state.objects.filter((o) => o.type === 'form');
+    const formCheck = validateFormFieldObjects(formObjects, existingFieldNameSet);
+    if (!formCheck.ok) {
+      if (formCheck.obj) {
+        selectObjectInPlace(formCheck.obj.id);
+      }
+      showToast(formCheck.error, 'error');
+      const errEl = propbar.querySelector('#p-form-error');
+      if (errEl) {
+        errEl.textContent = formCheck.error;
+        errEl.style.display = '';
+      }
+      return;
+    }
+
     btn.disabled = true;
     btn.textContent = 'Saving PDF…';
     try {
@@ -2424,30 +2742,12 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         outDoc.setProducer('');
       } else {
         outDoc = await PDFDocument.load(bytes);
-
-        // Apply AcroForm field edits
-        if (formFields.length > 0) {
-          try {
-            const form = outDoc.getForm();
-            for (const f of formFields) {
-              const val = state.formValues[f.name];
-              if (f.type === 'PDFCheckBox') {
-                const cb = form.getCheckBox(f.name);
-                if (val) cb.check(); else cb.uncheck();
-              } else if (f.type === 'PDFTextField') {
-                form.getTextField(f.name).setText(String(val || ''));
-              }
-            }
-          } catch (err) {
-            console.warn('Form field write warning:', err);
-          }
-        }
       }
 
       const missingChars = new Set();
       const pages = outDoc.getPages();
       for (const obj of state.objects) {
-        if (obj.type === 'redact' || obj.type === 'link') continue; // Redacts already rasterized; links written as /Annot below
+        if (obj.type === 'redact' || obj.type === 'link' || obj.type === 'form') continue; // Redacts rasterized; links & form fields written as /Annot below
         const page = pages[obj.page - 1];
         if (!page) continue;
         const { width: pW, height: pH } = page.getSize();
@@ -2509,11 +2809,21 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         redactionsByPage,
       });
 
+      await applyFormFieldsToPdfDoc({
+        outDoc,
+        pdfJsDoc,
+        formObjects,
+        existingFormFields: formFields,
+        formValues: state.formValues,
+        redactedPages,
+        redactionsByPage,
+      });
+
       if (missingChars.size > 0) {
         warnUnsupportedChars(Array.from(missingChars), showToast);
       }
 
-      const savedBytes = await outDoc.save();
+      const savedBytes = await outDoc.save({ updateFieldAppearances: false });
       const suffix = hasRedactions ? 'redacted' : mode === 'sign' ? 'signed' : 'edited';
       const outName = `${stripPdfExt(filename)}-${suffix}.pdf`;
       const blob = new Blob([savedBytes], { type: 'application/pdf' });

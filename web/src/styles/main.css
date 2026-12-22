@@ -1433,6 +1433,52 @@ button, input, select, textarea {
   background: rgba(220, 38, 38, 0.92);
 }
 
+.ed-obj-form {
+  background: rgba(13, 148, 136, 0.12);
+  border: 1.5px solid #0d9488;
+  border-radius: 3px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 5px;
+  font-size: 11px;
+  color: #0f172a;
+  overflow: hidden;
+}
+
+.ed-obj-form.invalid {
+  background: rgba(220, 38, 38, 0.14);
+  border-color: #dc2626;
+}
+
+.ed-form-badge {
+  position: absolute;
+  left: 0;
+  top: -16px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #0d9488;
+  color: #ffffff;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ed-obj-form.invalid .ed-form-badge {
+  background: #dc2626;
+}
+
+.ed-form-preview {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  font-weight: 500;
+}
+
 .editor-objects-layer {
   position: absolute;
   inset: 0;

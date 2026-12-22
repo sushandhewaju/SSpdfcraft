@@ -32,6 +32,12 @@ async function createPdfWithSecretAndBookmarks(filePath) {
   );
   page1.node.set(PDFName.of('Annots'), doc.context.obj([secretLinkRef]));
 
+  // Place an AcroForm text field containing the secret directly under the redacted area
+  const form = doc.getForm();
+  const secretField = form.createTextField('secret_field');
+  secretField.setText(`Field ${SECRET}`);
+  secretField.addToPage(page1, { x: 40, y: 615, width: 220, height: 24 });
+
   const page2 = doc.addPage([500, 700]);
   page2.drawText(PUBLIC_TEXT, { x: 40, y: 640, size: 18, font });
 
@@ -221,11 +227,13 @@ test('redact permanently removes secret string from all streams, metadata, and b
     expect(pageTexts[0]).not.toContain(SECRET);
     expect(pageTexts[1]).toContain(PUBLIC_TEXT);
 
-    // Link under the redacted area on page 1 must be removed in the output PDF
+    // Link and form field under the redacted area on page 1 must be removed in the output PDF
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(outBytes) }).promise;
     const p1Annots = await (await pdf.getPage(1)).getAnnotations();
     await pdf.destroy();
     expect(p1Annots.filter((a) => a.subtype === 'Link')).toHaveLength(0);
+    expect(p1Annots.filter((a) => a.subtype === 'Widget')).toHaveLength(0);
+    expect(outDoc.getForm().getFields().map((f) => f.getName())).not.toContain('secret_field');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
