@@ -1211,6 +1211,7 @@ button, input, select, textarea {
 }
 
 .editor-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -1311,6 +1312,91 @@ button, input, select, textarea {
   position: absolute;
   inset: 0;
   pointer-events: auto;
+}
+
+.editor-find-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+
+.ed-find-hit {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.42);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.ed-find-hit.active {
+  background: rgba(249, 115, 22, 0.48);
+  outline: 2px solid #ea580c;
+  outline-offset: 0.5px;
+  z-index: 2;
+}
+
+.editor-find-bar {
+  position: absolute;
+  top: 10px;
+  right: 18px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  min-width: 320px;
+  max-width: min(460px, calc(100% - 36px));
+}
+
+.editor-find-bar.hidden {
+  display: none;
+}
+
+.editor-find-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ed-find-input {
+  flex: 1;
+  min-width: 140px;
+  padding: 5px 9px !important;
+  font-size: 13px !important;
+}
+
+.ed-find-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  min-width: 44px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ed-find-exact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ed-find-notice {
+  font-size: 12px;
+  color: var(--cat-modify);
+  background: var(--cat-modify-bg);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
 }
 
 .editor-objects-layer {

@@ -21,6 +21,11 @@ import {
   drawTextObjectToPdfPage,
 } from './editorText.js';
 import { warnUnsupportedChars } from '../utils/pdfFonts.js';
+import {
+  extractPageTextIndex,
+  findMatchesInPage,
+  normalizeQuery,
+} from './editorFind.js';
 
 const SAVED_SIGS_KEY = 'sspdfcraft_saved_signatures_v1';
 const SNAP_TOLERANCE_PX = 6;
@@ -230,6 +235,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         </div>
 
         <div class="editor-tool-group editor-right-controls">
+          <button class="btn btn-secondary btn-sm" id="ed-find-btn" title="Find in Document (Ctrl+F)">Find</button>
+          <span class="editor-divider"></span>
           <button class="btn btn-ghost btn-sm" id="ed-undo-btn" title="Undo (Ctrl+Z)">Undo</button>
           <button class="btn btn-ghost btn-sm" id="ed-redo-btn" title="Redo (Ctrl+Y)">Redo</button>
           <span class="editor-divider"></span>
@@ -248,6 +255,20 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <aside class="editor-sidebar" id="ed-sidebar"></aside>
         <section class="editor-stage" id="ed-stage"></section>
         ${formFields.length > 0 ? `<aside class="editor-form-panel" id="ed-form-panel"></aside>` : ''}
+        <div class="editor-find-bar hidden" id="ed-find-bar" role="search" aria-label="Find in PDF">
+          <div class="editor-find-row">
+            <input type="text" class="form-input ed-find-input" id="ed-find-input" placeholder="Find in document…" autocomplete="off" />
+            <span class="ed-find-count" id="ed-find-count"></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="ed-find-prev" title="Previous Match (Shift+Enter)" aria-label="Previous match">&lsaquo;</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="ed-find-next" title="Next Match (Enter)" aria-label="Next match">&rsaquo;</button>
+            <label class="ed-find-exact" title="Match exact case and accents">
+              <input type="checkbox" id="ed-find-exact" />
+              <span>Exact</span>
+            </label>
+            <button type="button" class="icon-btn" id="ed-find-close" title="Close Find (Esc)" aria-label="Close Find">&times;</button>
+          </div>
+          <div class="ed-find-notice hidden" id="ed-find-notice"></div>
+        </div>
       </div>
     </div>
     <input type="file" id="ed-img-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
@@ -259,6 +280,25 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   const imgInput = root.querySelector('#ed-img-input');
   const zoomLabelEl = root.querySelector('#ed-zoom-label');
   const fitWidthBtn = root.querySelector('#ed-fit-width');
+  const findBtn = root.querySelector('#ed-find-btn');
+  const findBar = root.querySelector('#ed-find-bar');
+  const findInput = root.querySelector('#ed-find-input');
+  const findCountEl = root.querySelector('#ed-find-count');
+  const findPrevBtn = root.querySelector('#ed-find-prev');
+  const findNextBtn = root.querySelector('#ed-find-next');
+  const findExactEl = root.querySelector('#ed-find-exact');
+  const findCloseBtn = root.querySelector('#ed-find-close');
+  const findNoticeEl = root.querySelector('#ed-find-notice');
+
+  const findIndexCache = new Map(); // pageNum -> PageTextIndex
+  const findState = {
+    open: false,
+    query: '',
+    exact: false,
+    matches: [],
+    activeIdx: -1,
+    runId: 0,
+  };
 
   let pageObserver = null;
   let thumbObserver = null;
@@ -998,6 +1038,9 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     sidebar.querySelectorAll('.editor-side-thumb').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.page) === pageNum);
     });
+    if (findState.open) {
+      void updateFindNotice();
+    }
   }
 
   async function renderVisiblePages() {
@@ -1136,6 +1179,9 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       const drawCanvas = document.createElement('canvas');
       drawCanvas.className = 'editor-overlay-canvas';
 
+      const findLayer = document.createElement('div');
+      findLayer.className = 'editor-find-layer';
+
       const objLayer = document.createElement('div');
       objLayer.className = 'editor-objects-layer';
 
@@ -1147,6 +1193,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
       wrap.appendChild(pdfCanvas);
       wrap.appendChild(drawCanvas);
+      wrap.appendChild(findLayer);
       wrap.appendChild(objLayer);
       wrap.appendChild(guidesLayer);
       wrap.appendChild(uiLayer);
@@ -1156,6 +1203,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         wrap,
         pdfCanvas,
         drawCanvas,
+        findLayer,
         objLayer,
         guidesLayer,
         uiLayer,
@@ -2287,7 +2335,233 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     }
   });
 
-  // Keyboard shortcuts (Undo, Redo, Duplicate, Copy, Paste, Delete, Arrow-key Nudge)
+  // ============================================================================
+  // FIND TEXT ACROSS PAGES
+  // ============================================================================
+  async function ensurePageTextIndexed(pageNum) {
+    if (findIndexCache.has(pageNum)) return findIndexCache.get(pageNum);
+    const pdfPage = await pdfJsDoc.getPage(pageNum);
+    try {
+      const data = await extractPageTextIndex(pdfPage, pageNum);
+      findIndexCache.set(pageNum, data);
+      return data;
+    } finally {
+      pdfPage.cleanup();
+    }
+  }
+
+  function clearFindHighlights() {
+    for (const pv of pageViews.values()) {
+      if (pv.findLayer) pv.findLayer.innerHTML = '';
+    }
+  }
+
+  function renderFindHighlights() {
+    clearFindHighlights();
+    if (!findState.open || findState.matches.length === 0) return;
+
+    const byPage = new Map();
+    findState.matches.forEach((m, idx) => {
+      if (!byPage.has(m.page)) byPage.set(m.page, []);
+      byPage.get(m.page).push({ match: m, idx });
+    });
+
+    for (const [pageNum, entries] of byPage.entries()) {
+      const pv = pageViews.get(pageNum);
+      if (!pv?.findLayer) continue;
+      const frag = document.createDocumentFragment();
+      for (const { match, idx } of entries) {
+        const isActive = idx === findState.activeIdx;
+        for (const r of match.rects) {
+          const hit = document.createElement('div');
+          hit.className = isActive ? 'ed-find-hit active' : 'ed-find-hit';
+          hit.dataset.matchIndex = String(idx);
+          hit.style.left = `${(r.x * 100).toFixed(4)}%`;
+          hit.style.top = `${(r.y * 100).toFixed(4)}%`;
+          hit.style.width = `${(r.w * 100).toFixed(4)}%`;
+          hit.style.height = `${(r.h * 100).toFixed(4)}%`;
+          frag.appendChild(hit);
+        }
+      }
+      pv.findLayer.appendChild(frag);
+    }
+  }
+
+  async function updateFindNotice() {
+    if (!findState.open) {
+      findNoticeEl.classList.add('hidden');
+      findNoticeEl.textContent = '';
+      return;
+    }
+    const curPage = state.currentPage || 1;
+    const curData = await ensurePageTextIndexed(curPage);
+    if (!curData.hasSearchableText) {
+      let anySearchable = false;
+      if (findIndexCache.size === state.numPages) {
+        for (const d of findIndexCache.values()) {
+          if (d.hasSearchableText) {
+            anySearchable = true;
+            break;
+          }
+        }
+      }
+      if (findIndexCache.size === state.numPages && !anySearchable) {
+        findNoticeEl.textContent = 'No searchable text on this page (scanned PDF — run OCR PDF first).';
+      } else {
+        findNoticeEl.textContent = 'No searchable text on this page.';
+      }
+      findNoticeEl.classList.remove('hidden');
+      return;
+    }
+    findNoticeEl.classList.add('hidden');
+    findNoticeEl.textContent = '';
+  }
+
+  function updateFindCountUI() {
+    const hasQuery = normalizeQuery(findState.query, { exact: findState.exact }).length > 0;
+    if (!hasQuery) {
+      findCountEl.textContent = '';
+      findPrevBtn.disabled = true;
+      findNextBtn.disabled = true;
+      return;
+    }
+    const total = findState.matches.length;
+    findCountEl.textContent = total > 0 ? `${findState.activeIdx + 1} / ${total}` : '0 / 0';
+    findPrevBtn.disabled = total === 0;
+    findNextBtn.disabled = total === 0;
+  }
+
+  async function goToFindMatch(index) {
+    const total = findState.matches.length;
+    if (total === 0) {
+      findState.activeIdx = -1;
+      updateFindCountUI();
+      renderFindHighlights();
+      return;
+    }
+    const wrapped = ((index % total) + total) % total;
+    findState.activeIdx = wrapped;
+    updateFindCountUI();
+    renderFindHighlights();
+
+    const match = findState.matches[wrapped];
+    const pv = pageViews.get(match.page);
+    if (pv) {
+      const firstRect = match.rects[0];
+      const pageTop = pv.wrap.offsetTop;
+      const targetY = pageTop + (firstRect ? firstRect.y * pv.wrap.offsetHeight : 0);
+      const desiredTop = Math.max(0, targetY - stage.clientHeight * 0.35);
+      stage.scrollTo({ top: desiredTop, behavior: 'auto' });
+      pv.isVisible = true;
+      setCurrentPageIndicator(match.page);
+      await ensurePageRendered(match.page);
+    }
+    await updateFindNotice();
+  }
+
+  async function runFind() {
+    const myRunId = ++findState.runId;
+    const rawQuery = findInput.value;
+    const exact = findExactEl.checked;
+    findState.query = rawQuery;
+    findState.exact = exact;
+
+    const normQ = normalizeQuery(rawQuery, { exact });
+    if (!normQ) {
+      findState.matches = [];
+      findState.activeIdx = -1;
+      clearFindHighlights();
+      updateFindCountUI();
+      await updateFindNotice();
+      return;
+    }
+
+    const allMatches = [];
+    for (let p = 1; p <= state.numPages; p++) {
+      if (myRunId !== findState.runId) return;
+      const pageData = await ensurePageTextIndexed(p);
+      if (myRunId !== findState.runId) return;
+      const pageMatches = findMatchesInPage(pageData, rawQuery, { exact });
+      if (pageMatches.length > 0) {
+        allMatches.push(...pageMatches);
+      }
+      if (p % 10 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    if (myRunId !== findState.runId) return;
+
+    findState.matches = allMatches;
+    if (allMatches.length === 0) {
+      findState.activeIdx = -1;
+      clearFindHighlights();
+      updateFindCountUI();
+      await updateFindNotice();
+      return;
+    }
+
+    const curPage = state.currentPage || 1;
+    let startIdx = allMatches.findIndex((m) => m.page >= curPage);
+    if (startIdx < 0) startIdx = 0;
+    await goToFindMatch(startIdx);
+  }
+
+  function openFindBar() {
+    findState.open = true;
+    findBar.classList.remove('hidden');
+    findBtn.classList.add('active');
+    findInput.focus();
+    findInput.select();
+    void updateFindNotice();
+    if (findInput.value.trim()) {
+      void runFind();
+    } else {
+      updateFindCountUI();
+    }
+  }
+
+  function closeFindBar() {
+    findState.open = false;
+    findState.runId++;
+    findState.matches = [];
+    findState.activeIdx = -1;
+    findBar.classList.add('hidden');
+    findBtn.classList.remove('active');
+    findNoticeEl.classList.add('hidden');
+    findNoticeEl.textContent = '';
+    clearFindHighlights();
+    updateFindCountUI();
+  }
+
+  findBtn.addEventListener('click', () => {
+    if (findState.open) {
+      findInput.focus();
+      findInput.select();
+    } else {
+      openFindBar();
+    }
+  });
+  findCloseBtn.addEventListener('click', closeFindBar);
+  findInput.addEventListener('input', () => void runFind());
+  findExactEl.addEventListener('change', () => void runFind());
+  findPrevBtn.addEventListener('click', () => void goToFindMatch(findState.activeIdx - 1));
+  findNextBtn.addEventListener('click', () => void goToFindMatch(findState.activeIdx + 1));
+  findInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (findState.matches.length > 0) {
+        void goToFindMatch(findState.activeIdx + (e.shiftKey ? -1 : 1));
+      } else {
+        void runFind();
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeFindBar();
+    }
+  });
+
+  // Keyboard shortcuts (Find, Undo, Redo, Duplicate, Copy, Paste, Delete, Arrow-key Nudge)
   function onKeyDown(e) {
     if (!document.body.contains(root.querySelector('.editor-shell'))) {
       cleanupObserversAndListeners();
@@ -2295,10 +2569,32 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     }
     const activeEl = document.activeElement;
     const isTyping = activeEl && (activeEl.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName));
-    if (isTyping) return;
-
     const mod = e.ctrlKey || e.metaKey;
     const keyLower = e.key.toLowerCase();
+
+    // Ctrl+F / Cmd+F: do NOT hijack browser find when focus is inside another text box
+    // (such as a contenteditable text annotation or form field).
+    if (mod && keyLower === 'f') {
+      if (activeEl === findInput) {
+        e.preventDefault();
+        findInput.select();
+        return;
+      }
+      if (isTyping) {
+        return;
+      }
+      e.preventDefault();
+      openFindBar();
+      return;
+    }
+
+    if (e.key === 'Escape' && findState.open && !isTyping) {
+      e.preventDefault();
+      closeFindBar();
+      return;
+    }
+
+    if (isTyping) return;
 
     if (mod && keyLower === 'z' && !e.shiftKey) {
       e.preventDefault();
