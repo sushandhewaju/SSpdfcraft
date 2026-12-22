@@ -26,6 +26,13 @@ import {
   findMatchesInPage,
   normalizeQuery,
 } from './editorFind.js';
+import {
+  validateLinkUrl,
+  validateLinkObjects,
+  extractExistingLinks,
+  applyLinksToPdfDoc,
+  remapInternalLinksAfterPageCopy,
+} from './editorLinks.js';
 
 const SAVED_SIGS_KEY = 'sspdfcraft_saved_signatures_v1';
 const SNAP_TOLERANCE_PX = 6;
@@ -197,12 +204,17 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     highlightColor: '#fde047',
     shapeKind: 'rect',
     stampText: 'APPROVED',
+    linkKind: 'web',
+    linkUrl: 'https://',
+    linkTargetPage: 1,
+    linkShowBorder: false,
     pendingImageDataUrl: null,
     pageDims: {}, // pageNum -> { widthPt, heightPt, exact }
     formValues: Object.fromEntries(formFields.map((f) => [f.name, f.value])),
   };
 
   let nextObjId = 1;
+  let initialLinkIndicesByPage = new Map(); // pageNum -> Set<origAnnotIndex>
   let lastNudgeObjId = null;
   let lastNudgeTime = 0;
   let zoomRenderTimer = null;
@@ -224,6 +236,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
           <button class="ed-tool-btn" data-ed-tool="select" title="Select & Move">Select</button>
           <button class="ed-tool-btn" data-ed-tool="text" title="Add Text">Text</button>
+          <button class="ed-tool-btn" data-ed-tool="link" title="Add or Edit Web / Page Links">Link</button>
           <button class="ed-tool-btn" data-ed-tool="whiteout" title="Whiteout (cover-only — does not remove underlying text)">Whiteout (Cover)</button>
           <button class="ed-tool-btn" data-ed-tool="redact" title="Permanently redact — rasterizes redacted pages and removes underlying text">Redact</button>
           <button class="ed-tool-btn" data-ed-tool="highlight" title="Highlight Area">Highlight</button>
@@ -361,6 +374,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       text: 'text',
       whiteout: 'crosshair',
       redact: 'crosshair',
+      link: 'crosshair',
       highlight: 'crosshair',
       draw: 'crosshair',
       shape: 'crosshair',
@@ -648,6 +662,10 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     const copy = JSON.parse(JSON.stringify(sourceObj));
     copy.id = nextObjId++;
     copy.page = targetPage;
+    if (copy.type === 'link') {
+      delete copy.origAnnotIndex;
+      copy.dirty = true;
+    }
     const dim = state.pageDims[targetPage] || { widthPt: 595, heightPt: 842 };
     const { w, h } = getObjectSizePt(sourceObj);
     const maxX = Math.max(0, dim.widthPt - Math.min(dim.widthPt * 0.8, w));
@@ -708,6 +726,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     const { w, h } = getObjectSizePt(sel, el);
     sel.x = Math.max(0, Math.min(Math.max(0, dim.widthPt - w), sel.x + dxPt));
     sel.y = Math.max(0, Math.min(Math.max(0, dim.heightPt - h), sel.y + dyPt));
+    if (sel.type === 'link') sel.dirty = true;
     if (el) {
       el.style.left = `${sel.x * state.scale}px`;
       el.style.top = `${sel.y * state.scale}px`;
@@ -754,6 +773,38 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         </span>
         <button class="btn btn-secondary btn-sm" id="p-white-preset">White (#FFF)</button>
         <span style="color:var(--text-muted);margin-left:auto;">Cover-only — visually hides content without removing underlying text. Use <strong>Redact</strong> to permanently delete text.</span>
+      `;
+    } else if (state.tool === 'link' || sel?.type === 'link') {
+      const lKind = sel?.type === 'link' ? sel.linkKind : state.linkKind;
+      const lUrl = sel?.type === 'link' ? sel.url : state.linkUrl;
+      const lPage = sel?.type === 'link' ? sel.targetPage : state.linkTargetPage;
+      const lBorder = sel?.type === 'link' ? Boolean(sel.showBorder) : Boolean(state.linkShowBorder);
+      const urlCheck = lKind === 'web' && lUrl && lUrl !== 'https://'
+        ? validateLinkUrl(lUrl)
+        : { ok: true };
+      html = `
+        <span class="prop-item"><label>Link Type</label>
+          <select class="prop-select" id="p-link-kind">
+            <option value="web" ${lKind === 'web' ? 'selected' : ''}>Web URL (http/https/mailto)</option>
+            <option value="page" ${lKind === 'page' ? 'selected' : ''}>Page Link</option>
+          </select>
+        </span>
+        ${lKind === 'web' ? `
+          <span class="prop-item"><label>URL</label>
+            <input class="prop-input" id="p-link-url" type="text" value="${escapeHtml(lUrl)}" placeholder="https://example.com or mailto:user@example.com" style="width:260px;" />
+          </span>
+        ` : `
+          <span class="prop-item"><label>Target Page</label>
+            <input class="prop-input" id="p-link-page" type="number" min="1" max="${state.numPages}" value="${lPage}" style="width:72px;" />
+            <span style="color:var(--text-muted);font-size:12px;">of ${state.numPages}</span>
+          </span>
+        `}
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+          <input type="checkbox" id="p-link-border" ${lBorder ? 'checked' : ''} />
+          <span>Border</span>
+        </label>
+        <span id="p-link-error" style="color:var(--danger);font-weight:600;font-size:12px;${urlCheck.ok ? 'display:none;' : ''}">${urlCheck.ok ? '' : escapeHtml(urlCheck.error)}</span>
+        <span style="color:var(--text-muted);margin-left:auto;">${sel?.type === 'link' ? 'Edit selected link or drag to move/resize' : 'Drag on a page to place a clickable link'}</span>
       `;
     } else if (state.tool === 'redact' || sel?.type === 'redact') {
       const rCol = sel?.type === 'redact' ? sel.fill : state.redactColor;
@@ -922,6 +973,73 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       state.redactColor = '#000000';
       if (sel?.type === 'redact') { snapshot(); sel.fill = '#000000'; renderPageObjects(sel.page); }
       renderPropbar();
+    });
+    propbar.querySelector('#p-link-kind')?.addEventListener('change', (e) => {
+      state.linkKind = e.target.value;
+      if (sel?.type === 'link') {
+        snapshot();
+        sel.linkKind = e.target.value;
+        if (sel.linkKind === 'page' && (!sel.targetPage || sel.targetPage < 1 || sel.targetPage > state.numPages)) {
+          sel.targetPage = Math.min(state.numPages, Math.max(1, state.linkTargetPage || 1));
+        }
+        if (sel.linkKind === 'web' && !sel.url) {
+          sel.url = state.linkUrl || 'https://';
+        }
+        sel.dirty = true;
+        renderPageObjects(sel.page);
+      }
+      renderPropbar();
+    });
+    propbar.querySelector('#p-link-url')?.addEventListener('input', (e) => {
+      const val = e.target.value;
+      state.linkUrl = val;
+      const check = validateLinkUrl(val);
+      const errEl = propbar.querySelector('#p-link-error');
+      if (errEl) {
+        if (!check.ok) {
+          errEl.textContent = check.error;
+          errEl.style.display = '';
+        } else {
+          errEl.textContent = '';
+          errEl.style.display = 'none';
+        }
+      }
+      if (sel?.type === 'link') {
+        sel.url = val;
+        sel.dirty = true;
+        const el = getSelectedElement(sel);
+        if (el) {
+          el.classList.toggle('invalid', !check.ok);
+          const badge = el.querySelector('.ed-link-badge');
+          if (badge) badge.textContent = val.trim() || 'URL…';
+        }
+      }
+    });
+    propbar.querySelector('#p-link-url')?.addEventListener('change', (e) => {
+      const check = validateLinkUrl(e.target.value);
+      if (!check.ok) {
+        showToast(check.error, 'error');
+      }
+    });
+    propbar.querySelector('#p-link-page')?.addEventListener('change', (e) => {
+      const n = Math.max(1, Math.min(state.numPages, parseInt(e.target.value, 10) || 1));
+      e.target.value = String(n);
+      state.linkTargetPage = n;
+      if (sel?.type === 'link') {
+        snapshot();
+        sel.targetPage = n;
+        sel.dirty = true;
+        renderPageObjects(sel.page);
+      }
+    });
+    propbar.querySelector('#p-link-border')?.addEventListener('change', (e) => {
+      state.linkShowBorder = e.target.checked;
+      if (sel?.type === 'link') {
+        snapshot();
+        sel.showBorder = e.target.checked;
+        sel.dirty = true;
+        renderPageObjects(sel.page);
+      }
     });
     propbar.querySelector('#p-hl-color')?.addEventListener('input', (e) => { state.highlightColor = e.target.value; });
     propbar.querySelectorAll('[data-hl]').forEach((b) => b.addEventListener('click', () => { state.highlightColor = b.dataset.hl; renderPropbar(); }));
@@ -1447,7 +1565,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         return;
       }
 
-      if (['whiteout', 'redact', 'highlight', 'draw', 'shape'].includes(state.tool)) {
+      if (['whiteout', 'redact', 'link', 'highlight', 'draw', 'shape'].includes(state.tool)) {
         e.preventDefault();
         isDrawing = true;
         activePointerId = e.pointerId;
@@ -1499,6 +1617,14 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = '#dc2626';
         ctx.lineWidth = 2;
+        ctx.setLineDash([5, 3]);
+        ctx.strokeRect(x, y, w, h);
+        ctx.setLineDash([]);
+      } else if (state.tool === 'link') {
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 3]);
         ctx.strokeRect(x, y, w, h);
         ctx.setLineDash([]);
@@ -1595,6 +1721,24 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         state.selectedId = obj.id;
       } else if (state.tool === 'redact') {
         const obj = { id: nextObjId++, page: pageNum, type: 'redact', x, y, w, h, fill: state.redactColor, opacity: 1, rotation: 0 };
+        state.objects.push(obj);
+        state.selectedId = obj.id;
+      } else if (state.tool === 'link') {
+        const obj = {
+          id: nextObjId++,
+          page: pageNum,
+          type: 'link',
+          x,
+          y,
+          w,
+          h,
+          rotation: 0,
+          linkKind: state.linkKind,
+          url: state.linkUrl || 'https://',
+          targetPage: Math.max(1, Math.min(state.numPages, state.linkTargetPage || 1)),
+          showBorder: Boolean(state.linkShowBorder),
+          dirty: true,
+        };
         state.objects.push(obj);
         state.selectedId = obj.id;
       } else if (state.tool === 'highlight') {
@@ -1802,6 +1946,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         const snapped = applyAlignmentSnapAndGuides(obj.page, el, obj, rawX, rawY, ev.altKey);
         obj.x = snapped.x;
         obj.y = snapped.y;
+        if (obj.type === 'link') obj.dirty = true;
         el.style.left = `${obj.x * state.scale}px`;
         el.style.top = `${obj.y * state.scale}px`;
         positionFloatingToolbar();
@@ -1928,6 +2073,21 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           el.style.border = '2px dashed #dc2626';
           el.style.boxSizing = 'border-box';
         }
+      } else if (obj.type === 'link') {
+        el.classList.add('ed-obj-link');
+        el.style.width = `${obj.w * state.scale}px`;
+        el.style.height = `${obj.h * state.scale}px`;
+        const isWebInvalid = obj.linkKind === 'web' && (obj.origAnnotIndex == null || obj.dirty) && !validateLinkUrl(obj.url).ok;
+        if (isWebInvalid) el.classList.add('invalid');
+        const badge = document.createElement('span');
+        badge.className = 'ed-link-badge';
+        badge.textContent = obj.linkKind === 'page'
+          ? `→ Page ${obj.targetPage}`
+          : (obj.url && obj.url !== 'https://' ? obj.url : 'Link URL…');
+        el.title = obj.linkKind === 'page'
+          ? `Page link to Page ${obj.targetPage}`
+          : `Web link: ${obj.url || '(empty)'}`;
+        el.appendChild(badge);
       } else if (obj.type === 'image') {
         el.style.width = `${obj.w * state.scale}px`;
         el.style.height = `${obj.h * state.scale}px`;
@@ -1957,18 +2117,20 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         });
       }
 
-      // Rotation handle
-      const rotBtn = document.createElement('div');
-      rotBtn.className = 'ed-obj-rotate';
-      rotBtn.title = 'Drag to rotate (Shift snaps 15°)';
-      rotBtn.innerHTML = FT_ICONS.rotateHandle;
-      rotBtn.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        selectObjectInPlace(obj.id);
-        startObjectRotate(e, el, obj);
-      });
-      el.appendChild(rotBtn);
+      // Rotation handle (not applicable to PDF /Link /Rect annotations)
+      if (obj.type !== 'link') {
+        const rotBtn = document.createElement('div');
+        rotBtn.className = 'ed-obj-rotate';
+        rotBtn.title = 'Drag to rotate (Shift snaps 15°)';
+        rotBtn.innerHTML = FT_ICONS.rotateHandle;
+        rotBtn.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          selectObjectInPlace(obj.id);
+          startObjectRotate(e, el, obj);
+        });
+        el.appendChild(rotBtn);
+      }
 
       // Delete handle
       const delBtn = document.createElement('button');
@@ -1984,8 +2146,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       });
       el.appendChild(delBtn);
 
-      // Resize handle for rect, redact & image (Pointer Events)
-      if (obj.type === 'rect' || obj.type === 'redact' || obj.type === 'image') {
+      // Resize handle for rect, redact, link & image (Pointer Events)
+      if (obj.type === 'rect' || obj.type === 'redact' || obj.type === 'link' || obj.type === 'image') {
         const resizer = document.createElement('div');
         resizer.className = 'ed-obj-resize';
         resizer.addEventListener('pointerdown', (e) => {
@@ -2002,6 +2164,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
             obj.w = Math.max(12, origW + (ev.clientX - startX) / state.scale);
             obj.h = Math.max(12, origH + (ev.clientY - startY) / state.scale);
+            if (obj.type === 'link') obj.dirty = true;
             el.style.width = `${obj.w * state.scale}px`;
             el.style.height = `${obj.h * state.scale}px`;
             positionFloatingToolbar();
@@ -2055,6 +2218,9 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   root.querySelectorAll('[data-ed-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.tool = btn.dataset.edTool;
+      if (state.tool === 'link') {
+        selectObjectInPlace(null);
+      }
       updateToolButtons();
       if (state.tool === 'sign' && !state.pendingImageDataUrl) {
         openSignatureModal((dataUrl) => {
@@ -2146,12 +2312,34 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   // Export & Apply Edits using pdf-lib
   root.querySelector('#ed-apply-btn').addEventListener('click', async () => {
     const btn = root.querySelector('#ed-apply-btn');
+    const linkObjects = state.objects.filter((o) => o.type === 'link');
+    const linkCheck = validateLinkObjects(linkObjects, state.numPages);
+    if (!linkCheck.ok) {
+      if (linkCheck.obj) {
+        selectObjectInPlace(linkCheck.obj.id);
+      }
+      showToast(linkCheck.error, 'error');
+      const errEl = propbar.querySelector('#p-link-error');
+      if (errEl) {
+        errEl.textContent = linkCheck.error;
+        errEl.style.display = '';
+      }
+      return;
+    }
+
     btn.disabled = true;
     btn.textContent = 'Saving PDF…';
     try {
       const redactedPages = new Set(
         state.objects.filter((o) => o.type === 'redact').map((o) => o.page)
       );
+      const redactionsByPage = new Map();
+      for (const o of state.objects) {
+        if (o.type === 'redact') {
+          if (!redactionsByPage.has(o.page)) redactionsByPage.set(o.page, []);
+          redactionsByPage.get(o.page).push(o);
+        }
+      }
       const hasRedactions = redactedPages.size > 0;
 
       let outDoc;
@@ -2163,6 +2351,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         const srcDoc = hasUnredactedPages
           ? await PDFDocument.load(bytes)
           : null;
+        const copiedPageMap = [];
 
         const redactScale = 200 / 72; // 200 DPI lossless PNG rasterization
         for (let p = 1; p <= state.numPages; p++) {
@@ -2214,10 +2403,16 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
               width: baseVp.width,
               height: baseVp.height,
             });
+            copiedPageMap.push({ srcDoc, srcPageIndex: p - 1, outPageIndex: p - 1 });
           } else {
             const [copied] = await outDoc.copyPages(srcDoc, [p - 1]);
             outDoc.addPage(copied);
+            copiedPageMap.push({ srcDoc, srcPageIndex: p - 1, outPageIndex: p - 1 });
           }
+        }
+
+        if (srcDoc) {
+          remapInternalLinksAfterPageCopy(outDoc, copiedPageMap);
         }
 
         // Clear all document metadata (and new PDFDocument has no bookmarks/outlines)
@@ -2252,7 +2447,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       const missingChars = new Set();
       const pages = outDoc.getPages();
       for (const obj of state.objects) {
-        if (obj.type === 'redact') continue; // Already burned into rasterized page image
+        if (obj.type === 'redact' || obj.type === 'link') continue; // Redacts already rasterized; links written as /Annot below
         const page = pages[obj.page - 1];
         if (!page) continue;
         const { width: pW, height: pH } = page.getSize();
@@ -2304,6 +2499,15 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           page.drawImage(embedded, drawOpts);
         }
       }
+
+      await applyLinksToPdfDoc({
+        outDoc,
+        pdfJsDoc,
+        linkObjects,
+        initialLinkIndicesByPage,
+        redactedPages,
+        redactionsByPage,
+      });
 
       if (missingChars.size > 0) {
         warnUnsupportedChars(Array.from(missingChars), showToast);
@@ -2626,6 +2830,25 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
   updateToolButtons();
   await initStagePages();
+  try {
+    const extracted = await extractExistingLinks(pdfLibDoc, pdfJsDoc);
+    initialLinkIndicesByPage = extracted.initialLinkIndicesByPage;
+    const pagesWithLinks = new Set();
+    for (const link of extracted.links) {
+      state.objects.push({
+        id: nextObjId++,
+        type: 'link',
+        rotation: 0,
+        ...link,
+      });
+      pagesWithLinks.add(link.page);
+    }
+    for (const p of pagesWithLinks) {
+      renderPageObjects(p);
+    }
+  } catch (err) {
+    console.warn('Could not parse existing links:', err);
+  }
   initSidebar();
 
   if (mode === 'sign') {

@@ -160,6 +160,70 @@ export async function extractPageTextIndex(pdfPage, pageNum) {
 }
 
 /**
+ * Projects PDF user-space points through a pdf.js viewport (which already accounts for
+ * /Rotate and /CropBox) and returns the axis-aligned bounding box in viewport coordinates.
+ */
+export function pdfPointsToViewportPxRect(viewport, pdfPoints) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [px, py] of pdfPoints) {
+    const [vx, vy] = viewport.convertToViewportPoint(px, py);
+    if (vx < minX) minX = vx;
+    if (vx > maxX) maxX = vx;
+    if (vy < minY) minY = vy;
+    if (vy > maxY) maxY = vy;
+  }
+  const vw = Math.max(1, viewport.width);
+  const vh = Math.max(1, viewport.height);
+  const x0 = Math.max(0, Math.min(vw, minX));
+  const y0 = Math.max(0, Math.min(vh, minY));
+  const x1 = Math.max(0, Math.min(vw, maxX));
+  const y1 = Math.max(0, Math.min(vh, maxY));
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/**
+ * Converts a PDF /Rect [x1, y1, x2, y2] into scale=1 viewport coordinates { x, y, w, h },
+ * handling /Rotate (0/90/180/270) and non-zero /CropBox offsets accurately.
+ */
+export function pdfRectToViewportPxRect(viewport, pdfRect) {
+  const [x1, y1, x2, y2] = pdfRect;
+  return pdfPointsToViewportPxRect(viewport, [
+    [x1, y1],
+    [x2, y1],
+    [x2, y2],
+    [x1, y2],
+  ]);
+}
+
+/**
+ * Converts a scale=1 viewport rect { x, y, w, h } back into a PDF /Rect [x1, y1, x2, y2],
+ * handling /Rotate (0/90/180/270) and non-zero /CropBox offsets accurately.
+ */
+export function viewportPxRectToPdfRect(viewport, pxRect) {
+  const { x, y, w, h } = pxRect;
+  const corners = [
+    viewport.convertToPdfPoint(x, y),
+    viewport.convertToPdfPoint(x + w, y),
+    viewport.convertToPdfPoint(x + w, y + h),
+    viewport.convertToPdfPoint(x, y + h),
+  ];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [px, py] of corners) {
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  return [minX, minY, maxX, maxY];
+}
+
+/**
  * Computes a normalized [0..1] viewport-space bounding box for a character slice
  * [startChar, endChar] (inclusive) within a single text item.
  */
@@ -173,39 +237,22 @@ function itemSliceToNormRect(viewport, item, startChar, endChar) {
   const desc = item.hPdf * 0.2;
   const asc = item.hPdf * 0.95;
 
-  const p1 = viewport.convertToViewportPoint(
-    item.e + item.ux * s0 - item.vx * desc,
-    item.f + item.uy * s0 - item.vy * desc
-  );
-  const p2 = viewport.convertToViewportPoint(
-    item.e + item.ux * s1 - item.vx * desc,
-    item.f + item.uy * s1 - item.vy * desc
-  );
-  const p3 = viewport.convertToViewportPoint(
-    item.e + item.ux * s1 + item.vx * asc,
-    item.f + item.uy * s1 + item.vy * asc
-  );
-  const p4 = viewport.convertToViewportPoint(
-    item.e + item.ux * s0 + item.vx * asc,
-    item.f + item.uy * s0 + item.vy * asc
-  );
-
-  const minX = Math.min(p1[0], p2[0], p3[0], p4[0]);
-  const maxX = Math.max(p1[0], p2[0], p3[0], p4[0]);
-  const minY = Math.min(p1[1], p2[1], p3[1], p4[1]);
-  const maxY = Math.max(p1[1], p2[1], p3[1], p4[1]);
+  const pxRect = pdfPointsToViewportPxRect(viewport, [
+    [item.e + item.ux * s0 - item.vx * desc, item.f + item.uy * s0 - item.vy * desc],
+    [item.e + item.ux * s1 - item.vx * desc, item.f + item.uy * s1 - item.vy * desc],
+    [item.e + item.ux * s1 + item.vx * asc, item.f + item.uy * s1 + item.vy * asc],
+    [item.e + item.ux * s0 + item.vx * asc, item.f + item.uy * s0 + item.vy * asc],
+  ]);
 
   const vw = Math.max(1, viewport.width);
   const vh = Math.max(1, viewport.height);
+  const x = pxRect.x / vw;
+  const y = pxRect.y / vh;
+  const w = pxRect.w / vw;
+  const h = pxRect.h / vh;
 
-  // Clamp into [0, 1] so CropBox-clipped items stay inside the page bounds
-  const x0 = Math.max(0, Math.min(1, minX / vw));
-  const y0 = Math.max(0, Math.min(1, minY / vh));
-  const x1 = Math.max(0, Math.min(1, maxX / vw));
-  const y1 = Math.max(0, Math.min(1, maxY / vh));
-
-  if (x1 - x0 <= 0.0005 || y1 - y0 <= 0.0005) return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  if (w <= 0.0005 || h <= 0.0005) return null;
+  return { x, y, w, h };
 }
 
 /**

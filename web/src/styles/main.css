@@ -1399,6 +1399,40 @@ button, input, select, textarea {
   font-weight: 500;
 }
 
+.ed-obj-link {
+  background: rgba(37, 99, 235, 0.13);
+  border: 1.5px dashed #2563eb;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+
+.ed-obj-link.invalid {
+  background: rgba(220, 38, 38, 0.14);
+  border-color: #dc2626;
+}
+
+.ed-link-badge {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  max-width: calc(100% - 4px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(37, 99, 235, 0.9);
+  color: #ffffff;
+  pointer-events: none;
+}
+
+.ed-obj-link.invalid .ed-link-badge {
+  background: rgba(220, 38, 38, 0.92);
+}
+
 .editor-objects-layer {
   position: absolute;
   inset: 0;

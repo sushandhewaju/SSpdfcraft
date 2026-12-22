@@ -16,6 +16,22 @@ import {
   createProgressUI,
   escapeHtml,
 } from '../utils/pdfEngine.js';
+import { remapInternalLinksAfterPageCopy } from './editorLinks.js';
+
+function formatLinkRemapNote({ remappedCount, droppedCount }) {
+  const parts = [];
+  if (remappedCount > 0) {
+    parts.push(`updated ${remappedCount} internal page link${remappedCount === 1 ? '' : 's'}`);
+  }
+  if (droppedCount > 0) {
+    parts.push(`removed ${droppedCount} broken page link${droppedCount === 1 ? '' : 's'} pointing to deleted/omitted pages`);
+    showToast(
+      `Warning: ${droppedCount} internal page link${droppedCount === 1 ? '' : 's'} pointed to removed page${droppedCount === 1 ? '' : 's'} and ${droppedCount === 1 ? 'was' : 'were'} removed.`,
+      'info'
+    );
+  }
+  return parts.length ? ` · ${parts.join(', ')}` : '';
+}
 
 // ============================================================================
 // 1. MERGE PDF (File-level drag reorder + Page-level visual merge)
@@ -145,15 +161,22 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
     try {
       const merged = await PDFDocument.create();
       const addBlank = body.querySelector('#merge-blank-sep').checked;
+      const pageMap = [];
       for (let i = 0; i < files.length; i++) {
         prog.update(((i + 1) / files.length) * 90, `Merging ${files[i].name} (${i + 1}/${files.length})…`);
         const src = await PDFDocument.load(files[i].bytes);
-        const copied = await merged.copyPages(src, src.getPageIndices());
-        copied.forEach((p) => merged.addPage(p));
+        const indices = src.getPageIndices();
+        const copied = await merged.copyPages(src, indices);
+        copied.forEach((p, idx) => {
+          const outPageIndex = merged.getPageCount();
+          merged.addPage(p);
+          pageMap.push({ srcDoc: src, srcPageIndex: indices[idx], outPageIndex });
+        });
         if (addBlank && i < files.length - 1) {
           merged.addPage([595.28, 841.89]);
         }
       }
+      const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(merged, pageMap));
       prog.update(96, 'Finalizing PDF…');
       const outBytes = await merged.save();
       prog.remove();
@@ -163,7 +186,7 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
         blob,
         bytes: outBytes,
         filename: outName,
-        stats: `Merged ${files.length} files into ${merged.getPageCount()} pages (${formatBytes(blob.size)})`,
+        stats: `Merged ${files.length} files into ${merged.getPageCount()} pages (${formatBytes(blob.size)})${linkNote}`,
         onChainTool,
       });
     } catch (err) {
@@ -325,6 +348,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
       try {
         const srcDoc = await PDFDocument.load(bytes);
         const outDoc = await PDFDocument.create();
+        const pageMap = [];
         for (const item of kept) {
           if (item.origPage === 0) {
             outDoc.addPage([595.28, 841.89]);
@@ -334,9 +358,12 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
               const cur = copied.getRotation().angle;
               copied.setRotation(degrees((cur + item.rotation) % 360));
             }
+            const outPageIndex = outDoc.getPageCount();
             outDoc.addPage(copied);
+            pageMap.push({ srcDoc, srcPageIndex: item.origPage - 1, outPageIndex });
           }
         }
+        const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
         const outBytes = await outDoc.save();
         const blob = new Blob([outBytes], { type: 'application/pdf' });
         const outName = `${stripPdfExt(filename)}-organized.pdf`;
@@ -344,7 +371,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
           blob,
           bytes: outBytes,
           filename: outName,
-          stats: `Saved ${kept.length} pages (${formatBytes(blob.size)})`,
+          stats: `Saved ${kept.length} pages (${formatBytes(blob.size)})${linkNote}`,
           onChainTool,
         });
       } catch (err) {
@@ -514,8 +541,14 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
 
         if (groups.length === 1) {
           const partDoc = await PDFDocument.create();
-          const copied = await partDoc.copyPages(srcDoc, groups[0].map((p) => p - 1));
-          copied.forEach((pg) => partDoc.addPage(pg));
+          const indices = groups[0].map((p) => p - 1);
+          const copied = await partDoc.copyPages(srcDoc, indices);
+          const pageMap = [];
+          copied.forEach((pg, idx) => {
+            pageMap.push({ srcDoc, srcPageIndex: indices[idx], outPageIndex: partDoc.getPageCount() });
+            partDoc.addPage(pg);
+          });
+          const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(partDoc, pageMap));
           const outBytes = await partDoc.save();
           prog.remove();
           const blob = new Blob([outBytes], { type: 'application/pdf' });
@@ -523,31 +556,42 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
             blob,
             bytes: outBytes,
             filename: `${stem}-part1.pdf`,
-            stats: `Extracted 1 PDF (${groups[0].length} pages, ${formatBytes(blob.size)})`,
+            stats: `Extracted 1 PDF (${groups[0].length} pages, ${formatBytes(blob.size)})${linkNote}`,
             onChainTool,
           });
           return;
         }
 
         const zip = new JSZip();
+        let totalRemapped = 0;
+        let totalDropped = 0;
         for (let i = 0; i < groups.length; i++) {
           prog.update(((i + 1) / groups.length) * 90, `Creating part ${i + 1} of ${groups.length}…`);
           const partDoc = await PDFDocument.create();
-          const copied = await partDoc.copyPages(srcDoc, groups[i].map((p) => p - 1));
-          copied.forEach((pg) => partDoc.addPage(pg));
+          const indices = groups[i].map((p) => p - 1);
+          const copied = await partDoc.copyPages(srcDoc, indices);
+          const pageMap = [];
+          copied.forEach((pg, idx) => {
+            pageMap.push({ srcDoc, srcPageIndex: indices[idx], outPageIndex: partDoc.getPageCount() });
+            partDoc.addPage(pg);
+          });
+          const r = remapInternalLinksAfterPageCopy(partDoc, pageMap);
+          totalRemapped += r.remappedCount;
+          totalDropped += r.droppedCount;
           const partBytes = await partDoc.save();
           const label = groups[i].length === 1
             ? `page-${groups[i][0]}`
             : `pages-${groups[i][0]}-${groups[i][groups[i].length - 1]}`;
           zip.file(`${stem}-part${String(i + 1).padStart(2, '0')}-${label}.pdf`, partBytes);
         }
+        const linkNote = formatLinkRemapNote({ remappedCount: totalRemapped, droppedCount: totalDropped });
         prog.update(96, 'Packaging ZIP archive…');
         const zipBlob = await zip.generateAsync({ type: 'blob' });
         prog.remove();
         renderResultBanner(outEl, {
           blob: zipBlob,
           filename: `${stem}-split.zip`,
-          stats: `Split into ${groups.length} separate PDF files (${formatBytes(zipBlob.size)} ZIP)`,
+          stats: `Split into ${groups.length} separate PDF files (${formatBytes(zipBlob.size)} ZIP)${linkNote}`,
           isPdf: false,
         });
       } catch (err) {
@@ -689,30 +733,42 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
         const stem = stripPdfExt(filename);
         if (body.querySelector('#ex-separate').checked && pages.length > 1) {
           const zip = new JSZip();
+          let totalRemapped = 0;
+          let totalDropped = 0;
           for (const p of pages) {
             const d = await PDFDocument.create();
             const [c] = await d.copyPages(srcDoc, [p - 1]);
             d.addPage(c);
+            const r = remapInternalLinksAfterPageCopy(d, [{ srcDoc, srcPageIndex: p - 1, outPageIndex: 0 }]);
+            totalRemapped += r.remappedCount;
+            totalDropped += r.droppedCount;
             zip.file(`${stem}-page-${p}.pdf`, await d.save());
           }
+          const linkNote = formatLinkRemapNote({ remappedCount: totalRemapped, droppedCount: totalDropped });
           const zipBlob = await zip.generateAsync({ type: 'blob' });
           renderResultBanner(outEl, {
             blob: zipBlob,
             filename: `${stem}-extracted-pages.zip`,
-            stats: `Extracted ${pages.length} individual PDFs (${formatBytes(zipBlob.size)})`,
+            stats: `Extracted ${pages.length} individual PDFs (${formatBytes(zipBlob.size)})${linkNote}`,
             isPdf: false,
           });
         } else {
           const outDoc = await PDFDocument.create();
-          const copied = await outDoc.copyPages(srcDoc, pages.map((p) => p - 1));
-          copied.forEach((pg) => outDoc.addPage(pg));
+          const indices = pages.map((p) => p - 1);
+          const copied = await outDoc.copyPages(srcDoc, indices);
+          const pageMap = [];
+          copied.forEach((pg, idx) => {
+            pageMap.push({ srcDoc, srcPageIndex: indices[idx], outPageIndex: outDoc.getPageCount() });
+            outDoc.addPage(pg);
+          });
+          const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
           const outBytes = await outDoc.save();
           const blob = new Blob([outBytes], { type: 'application/pdf' });
           renderResultBanner(outEl, {
             blob,
             bytes: outBytes,
             filename: `${stem}-extracted.pdf`,
-            stats: `Extracted ${pages.length} pages (${formatBytes(blob.size)})`,
+            stats: `Extracted ${pages.length} pages (${formatBytes(blob.size)})${linkNote}`,
             onChainTool,
           });
         }
@@ -827,24 +883,28 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       if (body.querySelector('#mix-rev-b').checked) idxB.reverse();
 
       const outDoc = await PDFDocument.create();
+      const pageMap = [];
       const maxLen = Math.max(idxA.length, idxB.length);
       for (let i = 0; i < maxLen; i++) {
         if (i < idxA.length) {
           const [p] = await outDoc.copyPages(docA, [idxA[i]]);
+          pageMap.push({ srcDoc: docA, srcPageIndex: idxA[i], outPageIndex: outDoc.getPageCount() });
           outDoc.addPage(p);
         }
         if (i < idxB.length) {
           const [p] = await outDoc.copyPages(docB, [idxB[i]]);
+          pageMap.push({ srcDoc: docB, srcPageIndex: idxB[i], outPageIndex: outDoc.getPageCount() });
           outDoc.addPage(p);
         }
       }
+      const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
       const outBytes = await outDoc.save();
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       renderResultBanner(outEl, {
         blob,
         bytes: outBytes,
         filename: `${stripPdfExt(fileA.name)}-mixed.pdf`,
-        stats: `Interleaved ${outDoc.getPageCount()} pages (${formatBytes(blob.size)})`,
+        stats: `Interleaved ${outDoc.getPageCount()} pages (${formatBytes(blob.size)})${linkNote}`,
         onChainTool,
       });
     } catch (err) {

@@ -16,6 +16,22 @@ async function createPdfWithSecretAndBookmarks(filePath) {
   const page1 = doc.addPage([500, 700]);
   page1.drawText(`Confidential: ${SECRET}`, { x: 40, y: 640, size: 18, font });
 
+  // Place a clickable /Link directly over the confidential text (top area of page 1)
+  const secretLinkRef = doc.context.register(
+    doc.context.obj({
+      Type: PDFName.of('Annot'),
+      Subtype: PDFName.of('Link'),
+      Rect: [35, 625, 420, 665],
+      Border: [0, 0, 0],
+      A: {
+        Type: PDFName.of('Action'),
+        S: PDFName.of('URI'),
+        URI: PDFString.of(`https://secret.example.com/${SECRET}`),
+      },
+    })
+  );
+  page1.node.set(PDFName.of('Annots'), doc.context.obj([secretLinkRef]));
+
   const page2 = doc.addPage([500, 700]);
   page2.drawText(PUBLIC_TEXT, { x: 40, y: 640, size: 18, font });
 
@@ -204,6 +220,12 @@ test('redact permanently removes secret string from all streams, metadata, and b
     expect(pageTexts).toHaveLength(2);
     expect(pageTexts[0]).not.toContain(SECRET);
     expect(pageTexts[1]).toContain(PUBLIC_TEXT);
+
+    // Link under the redacted area on page 1 must be removed in the output PDF
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(outBytes) }).promise;
+    const p1Annots = await (await pdf.getPage(1)).getAnnotations();
+    await pdf.destroy();
+    expect(p1Annots.filter((a) => a.subtype === 'Link')).toHaveLength(0);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
