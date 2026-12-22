@@ -86,15 +86,19 @@ export async function getFontSet(doc, { bold = false } = {}) {
     loadFontkitFont(weight, 'devanagari'),
   ]);
 
-  const [latinPdf, devPdf] = await Promise.all([
+  const [latinPdf, devPdf, symbolPdf, dingbatsPdf] = await Promise.all([
     doc.embedFont(latinBytes, { subset: true }),
     doc.embedFont(devBytes, { subset: true }),
+    doc.embedFont(StandardFonts.Symbol),
+    doc.embedFont(StandardFonts.ZapfDingbats),
   ]);
 
   const set = {
     weight,
     latin: { pdfFont: latinPdf, fkFont: latinFk },
     devanagari: { pdfFont: devPdf, fkFont: devFk },
+    symbol: { pdfFont: symbolPdf, isStandard: true },
+    dingbats: { pdfFont: dingbatsPdf, isStandard: true },
   };
   perDoc[weight] = set;
   return set;
@@ -174,65 +178,89 @@ function isWhitespace(cp) {
   return cp === 0x20 || cp === 0x09 || cp === 0x0a || cp === 0x0d || cp === 0x00a0;
 }
 
+function canEncodeStandard(pdfFont, ch) {
+  if (!pdfFont) return false;
+  try {
+    pdfFont.encodeText(ch);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isVariationSelector(cp) {
+  return cp >= 0xfe00 && cp <= 0xfe0f;
+}
+
 /**
- * Splits a string into contiguous script runs so Devanagari uses Noto Sans Devanagari
- * and Latin/other text uses Noto Sans. Falls back to the other font if the preferred
- * font lacks a glyph. Records any code points missing from both fonts.
+ * Splits a string into contiguous script runs so Devanagari uses Noto Sans Devanagari,
+ * Latin/common text uses Noto Sans, and arrows/checkmarks/math symbols fall back to
+ * Standard 14 Symbol / ZapfDingbats (0 KB bundle cost).
+ * Characters unsupported by all fonts are recorded in `missingChars` and omitted from
+ * drawn runs so empty box (.notdef) glyphs are never emitted.
  */
 function segmentRuns(fontSet, text) {
   const runs = [];
   const missingSet = new Set();
   const missingChars = [];
   let prevScript = 'latin';
+  let prevWasOmitted = false;
 
   for (const ch of text) {
     const cp = ch.codePointAt(0);
-    let script;
+    let script = null;
+
+    if (isVariationSelector(cp) && prevWasOmitted) {
+      // Drop trailing variation selector belonging to an omitted emoji (e.g. ❤️)
+      continue;
+    }
 
     if (isDevanagariCodePoint(cp)) {
-      script = 'devanagari';
+      if (fontSet.devanagari.fkFont.hasGlyphForCodePoint(cp)) {
+        script = 'devanagari';
+      } else if (fontSet.latin.fkFont.hasGlyphForCodePoint(cp)) {
+        script = 'latin';
+      }
     } else if (isCombiningOrJoiner(cp)) {
-      script = prevScript;
+      if (cp === 0x200c || cp === 0x200d) {
+        script = prevScript === 'devanagari' ? 'devanagari' : 'latin';
+      } else if (prevScript === 'devanagari' && fontSet.devanagari.fkFont.hasGlyphForCodePoint(cp)) {
+        script = 'devanagari';
+      } else if (fontSet.latin.fkFont.hasGlyphForCodePoint(cp)) {
+        script = 'latin';
+      }
     } else if (isWhitespace(cp)) {
       // Keep spaces in Latin font for consistent spacing on mixed lines.
       script = 'latin';
     } else {
-      const latinHas = fontSet.latin.fkFont.hasGlyphForCodePoint(cp);
-      const devHas = fontSet.devanagari.fkFont.hasGlyphForCodePoint(cp);
-      if (latinHas) {
+      if (fontSet.latin.fkFont.hasGlyphForCodePoint(cp)) {
         script = 'latin';
-      } else if (devHas) {
+      } else if (fontSet.devanagari.fkFont.hasGlyphForCodePoint(cp)) {
         script = 'devanagari';
-      } else {
-        script = prevScript;
-        if (!missingSet.has(ch)) {
-          missingSet.add(ch);
-          missingChars.push(ch);
-        }
+      } else if (canEncodeStandard(fontSet.symbol?.pdfFont, ch)) {
+        script = 'symbol';
+      } else if (canEncodeStandard(fontSet.dingbats?.pdfFont, ch)) {
+        script = 'dingbats';
       }
     }
 
-    // Verify preferred font actually has Devanagari glyphs; fall back if not.
-    if (
-      script === 'devanagari' &&
-      !isCombiningOrJoiner(cp) &&
-      !fontSet.devanagari.fkFont.hasGlyphForCodePoint(cp)
-    ) {
-      if (fontSet.latin.fkFont.hasGlyphForCodePoint(cp)) {
-        script = 'latin';
-      } else if (!missingSet.has(ch)) {
+    if (!script) {
+      if (!isVariationSelector(cp) && !missingSet.has(ch)) {
         missingSet.add(ch);
         missingChars.push(ch);
       }
+      prevWasOmitted = true;
+      continue;
     }
 
+    prevWasOmitted = false;
     const last = runs[runs.length - 1];
     if (last && last.script === script) {
       last.text += ch;
     } else {
       runs.push({ script, text: ch });
     }
-    if (!isWhitespace(cp)) {
+    if (!isWhitespace(cp) && (script === 'latin' || script === 'devanagari')) {
       prevScript = script;
     }
   }
@@ -241,9 +269,10 @@ function segmentRuns(fontSet, text) {
 }
 
 /**
- * Shapes a single line of text using fontkit and returns exact scaled advances,
- * offsets, glyph runs, total width, and any unsupported characters.
- * Used as the single source of truth for measuring, wrapping, alignment, and drawing.
+ * Shapes a single line of text using fontkit (and Standard 14 metrics for Symbol/ZapfDingbats)
+ * and returns exact scaled advances, offsets, glyph runs, total width, drawn text, and any
+ * unsupported characters. Used as the single source of truth for measuring, wrapping,
+ * alignment, and drawing.
  */
 export function shapeTextLine(fontSet, text, fontSize) {
   const { runs: rawRuns, missingChars } = segmentRuns(fontSet, text);
@@ -252,13 +281,29 @@ export function shapeTextLine(fontSet, text, fontSize) {
 
   for (const raw of rawRuns) {
     const entry = fontSet[raw.script];
+    const runStartX = penX;
+
+    if (entry.isStandard) {
+      const runWidth = entry.pdfFont.widthOfTextAtSize(raw.text, fontSize);
+      runs.push({
+        script: raw.script,
+        text: raw.text,
+        pdfFont: entry.pdfFont,
+        isStandard: true,
+        startX: runStartX,
+        width: runWidth,
+      });
+      penX += runWidth;
+      continue;
+    }
+
     const fkFont = entry.fkFont;
     const scale = fontSize / fkFont.unitsPerEm;
     const layoutRun = fkFont.layout(raw.text);
-    const runStartX = penX;
     let runWidth = 0;
 
     for (let i = 0; i < layoutRun.positions.length; i++) {
+      if (layoutRun.glyphs[i]?.id === 0) continue;
       const adv = (layoutRun.positions[i].xAdvance || 0) * scale;
       runWidth += adv;
     }
@@ -280,6 +325,7 @@ export function shapeTextLine(fontSet, text, fontSize) {
 
   return {
     text,
+    drawnText: rawRuns.map((r) => r.text).join(''),
     fontSize,
     width: penX,
     runs,
@@ -523,7 +569,7 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
 
   for (let li = 0; li < shapedLines.length; li++) {
     const sLine = shapedLines[li];
-    if (!sLine.text) continue;
+    if (!sLine.drawnText || sLine.runs.length === 0) continue;
 
     let startX = 0;
     if (align === 'center') {
@@ -535,7 +581,7 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
 
     if (actualText) {
       const propDict = page.doc.context.obj({
-        ActualText: toUtf16BeHex(sLine.text),
+        ActualText: toUtf16BeHex(sLine.drawnText),
       });
       ops.push(PDFOperator.of(Ops.BeginMarkedContentSequence, [PDFName.of('Span'), propDict]));
     }
@@ -551,6 +597,22 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
       if (currentFontRes !== fontRes) {
         ops.push(PDFOperator.of(Ops.SetFontAndSize, [fontRes, asPDFNumber(size)]));
         currentFontRes = fontRes;
+      }
+
+      if (run.isStandard) {
+        ops.push(
+          PDFOperator.of(Ops.SetTextMatrix, [
+            fmt(1),
+            fmt(0),
+            fmt(0),
+            fmt(1),
+            fmt(penX),
+            fmt(penY),
+          ])
+        );
+        ops.push(PDFOperator.of(Ops.ShowText, [run.pdfFont.encodeText(run.text)]));
+        penX += run.width;
+        continue;
       }
 
       // Items inside TJ buffer: alternating hex strings and numeric adjustments (in 1/1000 em)
@@ -593,6 +655,7 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
 
       for (let i = 0; i < run.glyphs.length; i++) {
         const glyph = run.glyphs[i];
+        if (!glyph || glyph.id === 0) continue;
         const pos = run.positions[i];
         const hexGid = includeGlyphInEmbedder(run.pdfFont, glyph);
 
@@ -660,8 +723,8 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
 }
 
 /**
- * Shows a warning toast when unsupported characters were encountered.
- * Does not drop them silently.
+ * Shows a warning toast when unsupported characters were omitted.
+ * Never drops characters silently.
  */
 export function warnUnsupportedChars(missingChars, showToastFn) {
   if (!missingChars || missingChars.length === 0 || typeof showToastFn !== 'function') return;
@@ -669,7 +732,7 @@ export function warnUnsupportedChars(missingChars, showToastFn) {
   const preview = unique.slice(0, 8).join(' ');
   const suffix = unique.length > 8 ? ` (+${unique.length - 8} more)` : '';
   showToastFn(
-    `Some characters are not supported by the bundled fonts and may render as boxes: ${preview}${suffix}`,
+    `Some characters are not supported by the bundled fonts and were omitted: ${preview}${suffix}`,
     'warning'
   );
 }

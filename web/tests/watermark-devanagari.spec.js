@@ -169,10 +169,10 @@ test('watermark warns on unsupported emoji characters and never drops them silen
     ]);
     await download.saveAs(outputPdf);
 
-    // Confirm /ActualText preserved the full string including the emoji
+    // Confirm surrounding Nepali text is preserved and unsupported emoji was omitted (not drawn as a box)
     const pdftotextOut = await runPdftotext(outputPdf);
     expect(pdftotextOut).toContain('नमस्ते');
-    expect(pdftotextOut).toContain('😀');
+    expect(pdftotextOut).not.toContain('😀');
     expect(pdftotextOut).toContain('नेपाल');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
