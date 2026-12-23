@@ -938,7 +938,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
           <input class="prop-color" id="p-redact-fill" type="color" value="${rCol}" />
         </span>
         <button class="btn btn-secondary btn-sm" id="p-redact-black">Black (#000)</button>
-        <span id="p-redact-warning" style="color:var(--danger);font-weight:600;margin-left:auto;">Permanent redaction: redacted pages lose selectable text (rasterized on save) and metadata/bookmarks are removed.</span>
+        <span id="p-redact-warning" style="color:var(--danger);font-weight:600;margin-left:auto;">Redacted pages become images; all text on those pages will no longer be selectable.</span>
       `;
     } else if (state.tool === 'highlight') {
       html = `
@@ -3443,6 +3443,7 @@ function openPostSaveModal({ bytes, blob, filename, redactedCount = 0, onChainTo
           </p>
         ` : ''}
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+          ${redactedCount > 0 ? '<button class="btn btn-primary btn-sm" id="ps-ocr-btn" data-ps="ocr">Run OCR on Result</button>' : ''}
           <button class="btn btn-secondary btn-sm" data-ps="compress">Compress PDF</button>
           <button class="btn btn-secondary btn-sm" data-ps="protect">Protect with Password</button>
           <button class="btn btn-secondary btn-sm" data-ps="flatten">Flatten Forms</button>

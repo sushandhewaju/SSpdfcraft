@@ -178,11 +178,13 @@ test('redact permanently removes secret string from all streams, metadata, and b
     await whiteoutBtn.click();
     await expect(page.locator('#ed-propbar')).toContainText(/cover-only/i);
 
-    // Switch to separate Redact tool and verify warning about losing selectable text
+    // Switch to separate Redact tool and verify exact pre-save warning wording
     const redactBtn = page.locator('[data-ed-tool="redact"]');
     await expect(redactBtn).toBeVisible();
     await redactBtn.click();
-    await expect(page.locator('#p-redact-warning')).toContainText(/selectable text/i);
+    await expect(page.locator('#p-redact-warning')).toHaveText(
+      'Redacted pages become images; all text on those pages will no longer be selectable.'
+    );
 
     // Drag a redaction box covering the secret text near the top of page 1
     const box = await page1Canvas.boundingBox();
@@ -201,8 +203,11 @@ test('redact permanently removes secret string from all streams, metadata, and b
     ]);
     await download.saveAs(outputPdf);
 
-    // Post-save modal informs user that redacted pages lost selectable text
+    // Post-save modal informs user and offers a button to run OCR on the result
     await expect(page.locator('#ps-redact-note')).toContainText(/selectable text/i);
+    const ocrBtn = page.locator('#ps-ocr-btn');
+    await expect(ocrBtn).toBeVisible();
+    await expect(ocrBtn).toContainText(/OCR/i);
 
     // Reopen the saved output PDF and decompress every stream to assert SECRET appears nowhere
     const outBytes = await fs.readFile(outputPdf);
@@ -234,6 +239,10 @@ test('redact permanently removes secret string from all streams, metadata, and b
     expect(p1Annots.filter((a) => a.subtype === 'Link')).toHaveLength(0);
     expect(p1Annots.filter((a) => a.subtype === 'Widget')).toHaveLength(0);
     expect(outDoc.getForm().getFields().map((f) => f.getName())).not.toContain('secret_field');
+
+    // Clicking "Run OCR on Result" chains directly into the OCR tool with the redacted PDF loaded
+    await ocrBtn.click();
+    await expect(page.locator('#ocr-run')).toBeVisible({ timeout: 10_000 });
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

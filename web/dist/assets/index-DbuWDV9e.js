@@ -424,7 +424,7 @@ In order to be iterable, non-array objects must have a [Symbol.iterator]() metho
           <input class="prop-color" id="p-redact-fill" type="color" value="${D?.type==="redact"?D.fill:u.redactColor}" />
         </span>
         <button class="btn btn-secondary btn-sm" id="p-redact-black">Black (#000)</button>
-        <span id="p-redact-warning" style="color:var(--danger);font-weight:600;margin-left:auto;">Permanent redaction: redacted pages lose selectable text (rasterized on save) and metadata/bookmarks are removed.</span>
+        <span id="p-redact-warning" style="color:var(--danger);font-weight:600;margin-left:auto;">Redacted pages become images; all text on those pages will no longer be selectable.</span>
       `:u.tool==="highlight"?ot=`
         <span class="prop-item"><label>Highlight Color</label>
           <input class="prop-color" id="p-hl-color" type="color" value="${u.highlightColor}" />
@@ -549,6 +549,7 @@ In order to be iterable, non-array objects must have a [Symbol.iterator]() metho
           </p>
         `:""}
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+          ${r>0?'<button class="btn btn-primary btn-sm" id="ps-ocr-btn" data-ps="ocr">Run OCR on Result</button>':""}
           <button class="btn btn-secondary btn-sm" data-ps="compress">Compress PDF</button>
           <button class="btn btn-secondary btn-sm" data-ps="protect">Protect with Password</button>
           <button class="btn btn-secondary btn-sm" data-ps="flatten">Flatten Forms</button>
