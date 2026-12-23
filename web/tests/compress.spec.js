@@ -111,3 +111,86 @@ test('compress defaults to lossless and never returns a file bigger than the inp
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('compress on noisy 1700x2200 scan-like PDF: lossless does not grow and reports plain feedback; lossy warns and shrinks', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-compress-scan-'));
+  const scanPdf = path.join(tmpDir, 'noisy-scan.pdf');
+  const outLossless = path.join(tmpDir, 'scan-lossless.pdf');
+  const outLossy = path.join(tmpDir, 'scan-lossy.pdf');
+
+  try {
+    await page.goto('/');
+
+    // Generate a noisy 1700x2200 scan-like PNG in the browser canvas and embed it in a PDF
+    const pngBase64 = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 1700;
+      c.height = 2200;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(1700, 2200);
+      const d = img.data;
+      let seed = 1234567;
+      for (let i = 0; i < d.length; i += 4) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const v = 180 + ((seed >>> 24) % 70);
+        d[i] = v;
+        d[i + 1] = v - ((seed >>> 16) % 15);
+        d[i + 2] = v - ((seed >>> 8) % 15);
+        d[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      ctx.fillStyle = '#222';
+      ctx.font = 'bold 48px sans-serif';
+      ctx.fillText('SCANNED DOCUMENT 1700x2200', 120, 260);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+
+    const doc = await PDFDocument.create();
+    const pngImg = await doc.embedPng(Buffer.from(pngBase64, 'base64'));
+    const p = doc.addPage([612, 792]);
+    p.drawImage(pngImg, { x: 0, y: 0, width: 612, height: 792 });
+    const scanBytes = await doc.save({ useObjectStreams: true });
+    await fs.writeFile(scanPdf, scanBytes);
+
+    await page.locator('.quick-nav [data-tool="compress"]').click();
+    await page.locator('#sp-single-drop input[type="file"]').setInputFiles(scanPdf);
+
+    const modeSelect = page.locator('#cmp-mode');
+    await expect(modeSelect).toHaveValue('lossless');
+    await expect(page.locator('#cmp-lossy-warning')).toBeHidden();
+
+    // 1. Lossless: must not grow the file, and if no savings, must say so plainly
+    await page.locator('#cmp-run').click();
+    await expect(page.locator('#res-download-btn')).toBeVisible({ timeout: 20_000 });
+    const [dl1] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#res-download-btn').click(),
+    ]);
+    await dl1.saveAs(outLossless);
+    const losslessBytes = await fs.readFile(outLossless);
+    expect(losslessBytes.length).toBeLessThanOrEqual(scanBytes.length);
+    if (losslessBytes.length === scanBytes.length) {
+      await expect(page.locator('.result-stats')).toContainText(
+        'No further savings possible without lowering quality'
+      );
+    }
+
+    // 2. Lossy (balanced): warns that text becomes non-selectable and shrinks the noisy scan significantly
+    await modeSelect.selectOption('balanced');
+    await expect(page.locator('#cmp-lossy-warning')).toBeVisible();
+    await expect(page.locator('#cmp-lossy-warning')).toContainText(/non-selectable/i);
+
+    await page.locator('#cmp-run').click();
+    await expect(page.locator('#res-download-btn')).toBeVisible({ timeout: 20_000 });
+    const [dl2] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#res-download-btn').click(),
+    ]);
+    await dl2.saveAs(outLossy);
+    const lossyBytes = await fs.readFile(outLossy);
+    expect(lossyBytes.length).toBeLessThan(scanBytes.length);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

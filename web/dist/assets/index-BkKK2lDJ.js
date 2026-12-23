@@ -745,13 +745,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             <label>Compression Mode</label>
             <select class="form-select" id="cmp-mode">
               <option value="lossless" selected>Lossless Optimization (Keeps vector text sharp via pdfcpu)</option>
-              <option value="balanced">Balanced Compression (150 DPI, 72% JPEG quality)</option>
-              <option value="strong">Strong Compression (120 DPI, 55% JPEG quality)</option>
-              <option value="extreme">Maximum Compression (96 DPI, 42% JPEG quality)</option>
+              <option value="balanced">Smaller file (lower quality) — Balanced (150 DPI, 72% JPEG)</option>
+              <option value="strong">Smaller file (lower quality) — Strong (120 DPI, 55% JPEG)</option>
+              <option value="extreme">Smaller file (lower quality) — Maximum (96 DPI, 42% JPEG)</option>
             </select>
           </div>
           <div class="form-field">
-            <label>Custom DPI (for raster modes)</label>
+            <label>Custom DPI (for lower-quality modes)</label>
             <input class="form-input" id="cmp-dpi" type="number" min="72" max="300" value="150" />
           </div>
           <div class="form-field">
@@ -760,13 +760,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           </div>
         </div>
 
+        <div id="cmp-lossy-warning" class="hidden" style="margin:10px 0 12px;padding:8px 12px;border-radius:var(--radius-sm);background:var(--danger-soft);color:var(--danger);font-size:12.5px;font-weight:600;">
+          Lower-quality compression converts pages to JPEG images; text on those pages will become non-selectable.
+        </div>
+
         <div class="action-bar">
           <button class="btn btn-secondary" id="cmp-reset">Choose Different PDF</button>
           <button class="btn btn-primary btn-lg" id="cmp-run">Compress PDF</button>
         </div>
         <div id="cmp-output"></div>
       </div>
-    `;const o=e.querySelector("#cmp-mode"),s=e.querySelector("#cmp-dpi"),l=e.querySelector("#cmp-qual"),c=e.querySelector("#cmp-output");o.addEventListener("change",()=>{o.value==="balanced"?(s.value=150,l.value=.72):o.value==="strong"?(s.value=120,l.value=.55):o.value==="extreme"&&(s.value=96,l.value=.42)}),e.querySelector("#cmp-reset").addEventListener("click",a),e.querySelector("#cmp-run").addEventListener("click",async()=>{const u=Pn(c,"Compressing PDF…");try{let h;if(o.value==="lossless"){u.update(45,"Optimizing PDF object streams with Go pdfcpu…");const y=new FormData;y.append("file",new Blob([i],{type:"application/pdf"}),r);const m=await fetch("/api/optimize",{method:"POST",body:y});if(!m.ok){const b=await m.json().catch(()=>({}));throw new Error(b.error||`HTTP ${m.status}`)}h=new Uint8Array(await m.arrayBuffer())}else{const y=Math.max(72,Math.min(300,parseInt(s.value,10)||150)),m=Math.max(.2,Math.min(.95,parseFloat(l.value)||.72)),b=await cn(i),w=await Ue.create(),S=y/72;for(let A=1;A<=b.numPages;A++){u.update(A/b.numPages*88,`Compressing page ${A} of ${b.numPages}…`);const E=await b.getPage(A),T=E.getViewport({scale:1}),I=E.getViewport({scale:S}),M=document.createElement("canvas");M.width=Math.floor(I.width),M.height=Math.floor(I.height);const N=M.getContext("2d");N.fillStyle="#ffffff",N.fillRect(0,0,M.width,M.height),await E.render({canvasContext:N,viewport:I}).promise;const _=M.toDataURL("image/jpeg",m),R=await fetch(_).then(X=>X.arrayBuffer()),L=await w.embedJpg(R);w.addPage([T.width,T.height]).drawImage(L,{x:0,y:0,width:T.width,height:T.height})}u.update(95,"Saving compressed PDF…"),h=await w.save({useObjectStreams:!0})}let d=!1;h.length>=i.length&&(h=new Uint8Array(i),d=!0),u.remove();const p=Math.round((i.length-h.length)/Math.max(1,i.length)*100),g=new Blob([h],{type:"application/pdf"}),v=!d&&p>0?`Reduced from ${Fe(i.length)} → ${Fe(h.length)} (${p}% smaller!)`:`Already optimal at ${Fe(i.length)} (kept original without enlarging)`;ur(c,{blob:g,bytes:h,filename:`${lr(r)}-compressed.pdf`,stats:v,onChainTool:t.onChainTool})}catch(h){u.remove(),Jt("Compression failed: "+h.message,"error")}})})}function yM(n,t){yi(n,t,async(e,r,i,a)=>{e.innerHTML='<div class="workspace-card"><p>Loading pages…</p></div>';const o=await cn(i),s=o.numPages,l=Array(s).fill(0);e.innerHTML=`
+    `;const o=e.querySelector("#cmp-mode"),s=e.querySelector("#cmp-dpi"),l=e.querySelector("#cmp-qual"),c=e.querySelector("#cmp-lossy-warning"),u=e.querySelector("#cmp-output");o.addEventListener("change",()=>{const h=o.value!=="lossless";c.classList.toggle("hidden",!h),o.value==="balanced"?(s.value=150,l.value=.72):o.value==="strong"?(s.value=120,l.value=.55):o.value==="extreme"&&(s.value=96,l.value=.42)}),e.querySelector("#cmp-reset").addEventListener("click",a),e.querySelector("#cmp-run").addEventListener("click",async()=>{u.innerHTML="";const h=Pn(u,"Compressing PDF…");try{let d;if(o.value==="lossless"){h.update(45,"Optimizing PDF object streams with Go pdfcpu…");const m=new FormData;m.append("file",new Blob([i],{type:"application/pdf"}),r);const b=await fetch("/api/optimize",{method:"POST",body:m});if(!b.ok){const w=await b.json().catch(()=>({}));throw new Error(w.error||`HTTP ${b.status}`)}d=new Uint8Array(await b.arrayBuffer())}else{const m=Math.max(72,Math.min(300,parseInt(s.value,10)||150)),b=Math.max(.2,Math.min(.95,parseFloat(l.value)||.72)),w=await cn(i),S=await Ue.create(),A=m/72;for(let E=1;E<=w.numPages;E++){h.update(E/w.numPages*88,`Compressing page ${E} of ${w.numPages}…`);const T=await w.getPage(E),I=T.getViewport({scale:1}),M=T.getViewport({scale:A}),N=document.createElement("canvas");N.width=Math.floor(M.width),N.height=Math.floor(M.height);const _=N.getContext("2d");_.fillStyle="#ffffff",_.fillRect(0,0,N.width,N.height),await T.render({canvasContext:_,viewport:M}).promise;const R=N.toDataURL("image/jpeg",b),L=await fetch(R).then(Z=>Z.arrayBuffer()),C=await S.embedJpg(L);S.addPage([I.width,I.height]).drawImage(C,{x:0,y:0,width:I.width,height:I.height})}h.update(95,"Saving compressed PDF…"),d=await S.save({useObjectStreams:!0})}let p=!1;d.length>=i.length&&(d=new Uint8Array(i),p=!0),h.remove();const g=Math.round((i.length-d.length)/Math.max(1,i.length)*100),v=new Blob([d],{type:"application/pdf"}),y=!p&&d.length<i.length?`Reduced from ${Fe(i.length)} → ${Fe(d.length)} (${Math.max(1,g)}% smaller!)`:o.value==="lossless"?`No further savings possible without lowering quality (kept original ${Fe(i.length)})`:`No further savings possible at this quality setting (kept original ${Fe(i.length)})`;ur(u,{blob:v,bytes:d,filename:`${lr(r)}-compressed.pdf`,stats:y,onChainTool:t.onChainTool})}catch(d){h.remove(),Jt("Compression failed: "+d.message,"error")}})})}function yM(n,t){yi(n,t,async(e,r,i,a)=>{e.innerHTML='<div class="workspace-card"><p>Loading pages…</p></div>';const o=await cn(i),s=o.numPages,l=Array(s).fill(0);e.innerHTML=`
       <div class="workspace-card">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
           <strong>${Wt(r)} (${s} pages)</strong>

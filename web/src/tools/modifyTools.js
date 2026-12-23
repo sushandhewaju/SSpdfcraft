@@ -71,19 +71,23 @@ export function mountCompressTool(root, ctx) {
             <label>Compression Mode</label>
             <select class="form-select" id="cmp-mode">
               <option value="lossless" selected>Lossless Optimization (Keeps vector text sharp via pdfcpu)</option>
-              <option value="balanced">Balanced Compression (150 DPI, 72% JPEG quality)</option>
-              <option value="strong">Strong Compression (120 DPI, 55% JPEG quality)</option>
-              <option value="extreme">Maximum Compression (96 DPI, 42% JPEG quality)</option>
+              <option value="balanced">Smaller file (lower quality) — Balanced (150 DPI, 72% JPEG)</option>
+              <option value="strong">Smaller file (lower quality) — Strong (120 DPI, 55% JPEG)</option>
+              <option value="extreme">Smaller file (lower quality) — Maximum (96 DPI, 42% JPEG)</option>
             </select>
           </div>
           <div class="form-field">
-            <label>Custom DPI (for raster modes)</label>
+            <label>Custom DPI (for lower-quality modes)</label>
             <input class="form-input" id="cmp-dpi" type="number" min="72" max="300" value="150" />
           </div>
           <div class="form-field">
             <label>JPEG Quality (0.20 – 0.95)</label>
             <input class="form-input" id="cmp-qual" type="number" min="0.2" max="0.95" step="0.05" value="0.72" />
           </div>
+        </div>
+
+        <div id="cmp-lossy-warning" class="hidden" style="margin:10px 0 12px;padding:8px 12px;border-radius:var(--radius-sm);background:var(--danger-soft);color:var(--danger);font-size:12.5px;font-weight:600;">
+          Lower-quality compression converts pages to JPEG images; text on those pages will become non-selectable.
         </div>
 
         <div class="action-bar">
@@ -97,9 +101,12 @@ export function mountCompressTool(root, ctx) {
     const modeSel = body.querySelector('#cmp-mode');
     const dpiIn = body.querySelector('#cmp-dpi');
     const qualIn = body.querySelector('#cmp-qual');
+    const lossyWarn = body.querySelector('#cmp-lossy-warning');
     const outEl = body.querySelector('#cmp-output');
 
     modeSel.addEventListener('change', () => {
+      const isLossy = modeSel.value !== 'lossless';
+      lossyWarn.classList.toggle('hidden', !isLossy);
       if (modeSel.value === 'balanced') { dpiIn.value = 150; qualIn.value = 0.72; }
       else if (modeSel.value === 'strong') { dpiIn.value = 120; qualIn.value = 0.55; }
       else if (modeSel.value === 'extreme') { dpiIn.value = 96; qualIn.value = 0.42; }
@@ -108,6 +115,7 @@ export function mountCompressTool(root, ctx) {
     body.querySelector('#cmp-reset').addEventListener('click', reset);
 
     body.querySelector('#cmp-run').addEventListener('click', async () => {
+      outEl.innerHTML = '';
       const prog = createProgressUI(outEl, 'Compressing PDF…');
       try {
         let outBytes;
@@ -161,9 +169,11 @@ export function mountCompressTool(root, ctx) {
         prog.remove();
         const savedPct = Math.round(((bytes.length - outBytes.length) / Math.max(1, bytes.length)) * 100);
         const blob = new Blob([outBytes], { type: 'application/pdf' });
-        const stats = !keptOriginal && savedPct > 0
-          ? `Reduced from ${formatBytes(bytes.length)} → ${formatBytes(outBytes.length)} (${savedPct}% smaller!)`
-          : `Already optimal at ${formatBytes(bytes.length)} (kept original without enlarging)`;
+        const stats = !keptOriginal && outBytes.length < bytes.length
+          ? `Reduced from ${formatBytes(bytes.length)} → ${formatBytes(outBytes.length)} (${Math.max(1, savedPct)}% smaller!)`
+          : modeSel.value === 'lossless'
+          ? `No further savings possible without lowering quality (kept original ${formatBytes(bytes.length)})`
+          : `No further savings possible at this quality setting (kept original ${formatBytes(bytes.length)})`;
         renderResultBanner(outEl, {
           blob,
           bytes: outBytes,
