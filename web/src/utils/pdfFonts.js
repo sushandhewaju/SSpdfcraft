@@ -483,26 +483,25 @@ function fmt(n) {
 }
 
 /**
- * Draws shaped text (single or multi-line, mixed Devanagari + Latin) using exact
- * fontkit glyph advances (including kerning via TJ) AND GPOS xOffset/yOffset
- * positioning, wrapped in PDF /ActualText marked content so logical Unicode text
- * is preserved on copy/extract.
- *
- * Rotation (`angle`, degrees) rotates around `(x, y)`.
+ * Builds PDF operators for shaped text (single or multi-line, mixed Devanagari + Latin +
+ * Standard 14 Symbol/ZapfDingbats) using exact fontkit advances, GPOS offsets, and
+ * /ActualText marked content. Shared by `drawShapedText` (page streams) and custom
+ * AcroForm field appearance streams (`/AP /N`).
  */
-export function drawShapedText(page, fontSet, text, opts = {}) {
+export function buildShapedTextOps(doc, fontSet, text, opts = {}) {
   const {
     x = 0,
     y = 0,
     size = 12,
     color = { type: 'RGB', red: 0, green: 0, blue: 0 },
-    opacity = 1,
+    gsName = null,
     angle = 0,
     align = 'left',
     verticalAlign = 'baseline',
     lineHeight = 1.25,
     maxWidth = null,
     actualText = true,
+    resolveFontName = null,
   } = opts;
 
   const rawText = String(text ?? '');
@@ -533,14 +532,19 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
   }
 
   const fontResNames = new Map();
+  const fontResources = {};
+  let localFontIdx = 1;
   for (const sLine of shapedLines) {
     for (const run of sLine.runs) {
       if (!fontResNames.has(run.pdfFont)) {
-        fontResNames.set(run.pdfFont, getOrCreateFontResourceName(page, run.pdfFont));
+        const resName = resolveFontName
+          ? resolveFontName(run.pdfFont)
+          : PDFName.of(`F${localFontIdx++}`);
+        fontResNames.set(run.pdfFont, resName);
+        fontResources[resName.decodeText()] = run.pdfFont.ref;
       }
     }
   }
-  const gsName = getOrCreateOpacityGState(page, opacity);
 
   const rad = (angle * Math.PI) / 180;
   const cos = Math.cos(rad);
@@ -580,7 +584,7 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
     const lineY = firstLineY - li * lineStep;
 
     if (actualText) {
-      const propDict = page.doc.context.obj({
+      const propDict = doc.context.obj({
         ActualText: toUtf16BeHex(sLine.drawnText),
       });
       ops.push(PDFOperator.of(Ops.BeginMarkedContentSequence, [PDFName.of('Span'), propDict]));
@@ -644,7 +648,7 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
         if (!hasAdjustments && tjParts.length === 1) {
           ops.push(PDFOperator.of(Ops.ShowText, [tjParts[0]]));
         } else {
-          ops.push(PDFOperator.of(Ops.ShowTextAdjusted, [page.doc.context.obj(tjParts)]));
+          ops.push(PDFOperator.of(Ops.ShowTextAdjusted, [doc.context.obj(tjParts)]));
         }
         tjParts = [];
         hasAdjustments = false;
@@ -713,12 +717,36 @@ export function drawShapedText(page, fontSet, text, opts = {}) {
   }
 
   ops.push(PDFOperator.of(Ops.PopGraphicsState));
-  page.pushOperators(...ops);
 
   return {
+    ops,
+    fontResources,
     width: maxLineWidth,
     lines: shapedLines.length,
     missingChars: Array.from(missingSet),
+  };
+}
+
+/**
+ * Draws shaped text (single or multi-line, mixed Devanagari + Latin) using exact
+ * fontkit glyph advances (including kerning via TJ) AND GPOS xOffset/yOffset
+ * positioning, wrapped in PDF /ActualText marked content so logical Unicode text
+ * is preserved on copy/extract.
+ *
+ * Rotation (`angle`, degrees) rotates around `(x, y)`.
+ */
+export function drawShapedText(page, fontSet, text, opts = {}) {
+  const gsName = getOrCreateOpacityGState(page, opts.opacity ?? 1);
+  const res = buildShapedTextOps(page.doc, fontSet, text, {
+    ...opts,
+    gsName,
+    resolveFontName: (pdfFont) => getOrCreateFontResourceName(page, pdfFont),
+  });
+  page.pushOperators(...res.ops);
+  return {
+    width: res.width,
+    lines: res.lines,
+    missingChars: res.missingChars,
   };
 }
 

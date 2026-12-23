@@ -2808,7 +2808,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         redactionsByPage,
       });
 
-      await applyFormFieldsToPdfDoc({
+      const formRes = await applyFormFieldsToPdfDoc({
         outDoc,
         pdfJsDoc,
         formObjects,
@@ -2817,6 +2817,9 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         redactedPages,
         redactionsByPage,
       });
+      if (formRes?.missingChars) {
+        for (const ch of formRes.missingChars) missingChars.add(ch);
+      }
 
       if (missingChars.size > 0) {
         warnUnsupportedChars(Array.from(missingChars), showToast);

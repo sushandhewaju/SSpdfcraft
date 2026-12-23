@@ -1,16 +1,24 @@
 import {
   PDFArray,
   PDFCheckBox,
+  PDFContentStream,
   PDFDict,
   PDFDropdown,
   PDFHexString,
   PDFName,
+  PDFNumber,
+  PDFOperator,
+  PDFOperatorNames as Ops,
   PDFRadioGroup,
   PDFRef,
   PDFString,
   PDFTextField,
 } from 'pdf-lib';
-import { getFontSet } from '../utils/pdfFonts.js';
+import {
+  getFontSet,
+  buildShapedTextOps,
+  findUnsupportedChars,
+} from '../utils/pdfFonts.js';
 import { viewportPxRectToPdfRect } from './editorFind.js';
 import { rectsIntersect } from './editorLinks.js';
 
@@ -18,6 +26,160 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 function hasDevanagari(str) {
   return DEVANAGARI_RE.test(String(str ?? ''));
+}
+
+function pdfNum(n) {
+  return PDFNumber.of(Number(n.toFixed(4)));
+}
+
+/**
+ * Registers both Noto Sans and Noto Sans Devanagari (plus Standard 14 symbol fallbacks)
+ * in /AcroForm /DR /Font so viewers know about every font referenced by form appearances.
+ */
+function ensureAcroFormDefaultResources(outDoc, fontSet) {
+  const form = outDoc.getForm();
+  const ctx = outDoc.context;
+  const acroDict = form.acroForm.dict;
+  let dr = ctx.lookupMaybe(acroDict.get(PDFName.of('DR')), PDFDict);
+  if (!dr) {
+    dr = ctx.obj({});
+    acroDict.set(PDFName.of('DR'), dr);
+  }
+  let fontDict = ctx.lookupMaybe(dr.get(PDFName.of('Font')), PDFDict);
+  if (!fontDict) {
+    fontDict = ctx.obj({});
+    dr.set(PDFName.of('Font'), fontDict);
+  }
+  fontDict.set(PDFName.of(fontSet.latin.pdfFont.name), fontSet.latin.pdfFont.ref);
+  fontDict.set(PDFName.of(fontSet.devanagari.pdfFont.name), fontSet.devanagari.pdfFont.ref);
+  if (fontSet.symbol?.pdfFont) {
+    fontDict.set(PDFName.of(fontSet.symbol.pdfFont.name), fontSet.symbol.pdfFont.ref);
+  }
+  if (fontSet.dingbats?.pdfFont) {
+    fontDict.set(PDFName.of(fontSet.dingbats.pdfFont.name), fontSet.dingbats.pdfFont.ref);
+  }
+}
+
+/**
+ * Writes a custom Form XObject normal appearance stream (/AP /N) for a PDFTextField or
+ * PDFDropdown using per-run font selection (Latin -> Noto Sans, Devanagari -> Noto Sans
+ * Devanagari, symbols -> Symbol/ZapfDingbats, unsupported -> omitted + reported).
+ */
+function writeShapedFieldAppearance(
+  outDoc,
+  field,
+  fontSet,
+  text,
+  { fontSize = 0, multiline = false, isDropdown = false } = {}
+) {
+  const ctx = outDoc.context;
+  const missingSet = new Set();
+  const widgets = field.acroField.getWidgets();
+
+  for (const widget of widgets) {
+    const rect = widget.getRectangle();
+    const w = Math.max(4, rect.width || 0);
+    const h = Math.max(4, rect.height || 0);
+    const sz =
+      fontSize && Number(fontSize) > 0
+        ? Number(fontSize)
+        : multiline
+        ? 12
+        : Math.max(8, Math.min(12, h * 0.55));
+    const padX = 4;
+    const padY = 3;
+    const availW = Math.max(4, w - padX * 2 - (isDropdown ? 14 : 0));
+    const startY = multiline ? Math.max(padY, h - padY - sz) : h / 2;
+
+    const shaped = buildShapedTextOps(outDoc, fontSet, String(text ?? ''), {
+      x: padX,
+      y: startY,
+      size: sz,
+      color: { type: 'RGB', red: 0, green: 0, blue: 0 },
+      align: 'left',
+      verticalAlign: multiline ? 'baseline' : 'middle',
+      maxWidth: multiline ? availW : null,
+      actualText: true,
+    });
+    for (const ch of shaped.missingChars) missingSet.add(ch);
+
+    const borderW = 1;
+    const halfB = borderW / 2;
+    const ops = [
+      // White background + 1pt border
+      PDFOperator.of(Ops.PushGraphicsState),
+      PDFOperator.of(Ops.NonStrokingColorRgb, [pdfNum(1), pdfNum(1), pdfNum(1)]),
+      PDFOperator.of(Ops.AppendRectangle, [pdfNum(0), pdfNum(0), pdfNum(w), pdfNum(h)]),
+      PDFOperator.of(Ops.FillNonZero),
+      PDFOperator.of(Ops.StrokingColorRgb, [pdfNum(0), pdfNum(0), pdfNum(0)]),
+      PDFOperator.of(Ops.SetLineWidth, [pdfNum(borderW)]),
+      PDFOperator.of(Ops.AppendRectangle, [
+        pdfNum(halfB),
+        pdfNum(halfB),
+        pdfNum(Math.max(0, w - borderW)),
+        pdfNum(Math.max(0, h - borderW)),
+      ]),
+      PDFOperator.of(Ops.StrokePath),
+      PDFOperator.of(Ops.PopGraphicsState),
+    ];
+
+    if (isDropdown && w > 18 && h > 10) {
+      const cx = w - 8;
+      const cy = h / 2;
+      ops.push(
+        PDFOperator.of(Ops.PushGraphicsState),
+        PDFOperator.of(Ops.NonStrokingColorRgb, [pdfNum(0.25), pdfNum(0.25), pdfNum(0.25)]),
+        PDFOperator.of(Ops.MoveTo, [pdfNum(cx - 3.5), pdfNum(cy + 2)]),
+        PDFOperator.of(Ops.LineTo, [pdfNum(cx + 3.5), pdfNum(cy + 2)]),
+        PDFOperator.of(Ops.LineTo, [pdfNum(cx), pdfNum(cy - 2.5)]),
+        PDFOperator.of(Ops.ClosePath),
+        PDFOperator.of(Ops.FillNonZero),
+        PDFOperator.of(Ops.PopGraphicsState)
+      );
+    }
+
+    // Clipped /Tx marked content containing the multi-font shaped text operators
+    const clipX = 2;
+    const clipY = 2;
+    const clipW = Math.max(0, w - 4 - (isDropdown ? 12 : 0));
+    const clipH = Math.max(0, h - 4);
+    ops.push(
+      PDFOperator.of(Ops.PushGraphicsState),
+      PDFOperator.of(Ops.AppendRectangle, [
+        pdfNum(clipX),
+        pdfNum(clipY),
+        pdfNum(clipW),
+        pdfNum(clipH),
+      ]),
+      PDFOperator.of(Ops.ClipNonZero),
+      PDFOperator.of(Ops.EndPath),
+      PDFOperator.of(Ops.BeginMarkedContent, [PDFName.of('Tx')]),
+      ...shaped.ops,
+      PDFOperator.of(Ops.EndMarkedContent),
+      PDFOperator.of(Ops.PopGraphicsState)
+    );
+
+    const fontResDict = {
+      [fontSet.latin.pdfFont.name]: fontSet.latin.pdfFont.ref,
+      [fontSet.devanagari.pdfFont.name]: fontSet.devanagari.pdfFont.ref,
+      ...shaped.fontResources,
+    };
+
+    const apDict = ctx.obj({
+      Type: 'XObject',
+      Subtype: 'Form',
+      FormType: 1,
+      BBox: [0, 0, Number(w.toFixed(4)), Number(h.toFixed(4))],
+      Resources: {
+        Font: fontResDict,
+      },
+    });
+    const apStream = PDFContentStream.of(apDict, ops);
+    const apRef = ctx.register(apStream);
+    widget.dict.set(PDFName.of('AP'), ctx.obj({ N: apRef }));
+  }
+
+  return Array.from(missingSet);
 }
 
 /**
@@ -216,6 +378,10 @@ export async function applyFormFieldsToPdfDoc({
       ));
 
   const fontSet = needsFont ? await getFontSet(outDoc, { bold: false }) : null;
+  const missingChars = new Set();
+  if (fontSet) {
+    ensureAcroFormDefaultResources(outDoc, fontSet);
+  }
 
   // 1. Apply edits to existing AcroForm fields (when not stripped by redaction)
   if (!hasRedactions && existingFormFields.length > 0) {
@@ -233,8 +399,11 @@ export async function applyFormFieldsToPdfDoc({
           const textVal = String(val ?? '');
           tf.setText(textVal);
           if (fontSet) {
-            const font = hasDevanagari(textVal) ? fontSet.devanagari.pdfFont : fontSet.latin.pdfFont;
-            tf.updateAppearances(font);
+            const missing = writeShapedFieldAppearance(outDoc, tf, fontSet, textVal, {
+              multiline: tf.isMultiline(),
+              isDropdown: false,
+            });
+            for (const ch of missing) missingChars.add(ch);
           }
         } else if (f.type === 'PDFRadioGroup') {
           const rg = form.getRadioGroup(f.name);
@@ -246,14 +415,20 @@ export async function applyFormFieldsToPdfDoc({
           rg.defaultUpdateAppearances();
         } else if (f.type === 'PDFDropdown') {
           const dd = form.getDropdown(f.name);
-          if (val && f.options?.includes(val)) {
-            dd.select(val);
-            if (fontSet) {
-              const font = hasDevanagari(val) ? fontSet.devanagari.pdfFont : fontSet.latin.pdfFont;
-              dd.updateAppearances(font);
-            }
+          const selVal = val && f.options?.includes(val) ? val : '';
+          if (selVal) {
+            dd.select(selVal);
           } else if (!val) {
             dd.clear();
+          }
+          if (fontSet) {
+            for (const opt of f.options || []) {
+              for (const ch of findUnsupportedChars(fontSet, opt)) missingChars.add(ch);
+            }
+            const missing = writeShapedFieldAppearance(outDoc, dd, fontSet, selVal, {
+              isDropdown: true,
+            });
+            for (const ch of missing) missingChars.add(ch);
           }
         }
       }
@@ -262,7 +437,9 @@ export async function applyFormFieldsToPdfDoc({
     }
   }
 
-  if (survivingFormObjects.length === 0) return;
+  if (survivingFormObjects.length === 0) {
+    return { missingChars: Array.from(missingChars) };
+  }
 
   // Cache pdf.js viewports per page for rotated/CropBox coordinate mapping
   const viewportCache = new Map();
@@ -324,22 +501,29 @@ export async function applyFormFieldsToPdfDoc({
       if (obj.required) tf.enableRequired();
       if (obj.readOnly) tf.enableReadOnly();
       const defaultVal = String(obj.defaultValue ?? '');
-      const font = hasDevanagari(defaultVal)
-        ? fontSet.devanagari.pdfFont
-        : fontSet.latin.pdfFont;
+      // /DA uses Latin Noto Sans by default (or Devanagari when the value is pure Devanagari)
+      const daFont =
+        hasDevanagari(defaultVal) && !/[A-Za-z0-9]/.test(defaultVal)
+          ? fontSet.devanagari.pdfFont
+          : fontSet.latin.pdfFont;
       if (defaultVal) tf.setText(defaultVal);
       tf.addToPage(outPage, {
         x: box.x,
         y: box.y,
         width: box.width,
         height: box.height,
-        font,
+        font: daFont,
         borderWidth: 1,
       });
       if (obj.fontSize && Number(obj.fontSize) > 0) {
         tf.setFontSize(Number(obj.fontSize));
       }
-      tf.updateAppearances(font);
+      const missing = writeShapedFieldAppearance(outDoc, tf, fontSet, defaultVal, {
+        fontSize: Number(obj.fontSize) || 0,
+        multiline: Boolean(obj.multiline),
+        isDropdown: false,
+      });
+      for (const ch of missing) missingChars.add(ch);
     } else if (obj.fieldKind === 'checkbox') {
       const cb = form.createCheckBox(name);
       if (obj.required) cb.enableRequired();
@@ -358,22 +542,33 @@ export async function applyFormFieldsToPdfDoc({
       const opts = parseDropdownOptions(obj.optionsText);
       dd.addOptions(opts);
       const defVal = String(obj.defaultValue ?? '').trim();
-      if (defVal && opts.includes(defVal)) {
-        dd.select(defVal);
+      const selectedVal = defVal && opts.includes(defVal) ? defVal : '';
+      if (selectedVal) {
+        dd.select(selectedVal);
       }
       if (obj.required) dd.enableRequired();
       if (obj.readOnly) dd.enableReadOnly();
-      const useDev = opts.some(hasDevanagari) || hasDevanagari(defVal);
-      const font = useDev ? fontSet.devanagari.pdfFont : fontSet.latin.pdfFont;
+      const allText = opts.join(' ') + ' ' + defVal;
+      const daFont =
+        hasDevanagari(allText) && !/[A-Za-z0-9]/.test(allText)
+          ? fontSet.devanagari.pdfFont
+          : fontSet.latin.pdfFont;
       dd.addToPage(outPage, {
         x: box.x,
         y: box.y,
         width: box.width,
         height: box.height,
-        font,
+        font: daFont,
         borderWidth: 1,
       });
-      dd.updateAppearances(font);
+      for (const opt of opts) {
+        for (const ch of findUnsupportedChars(fontSet, opt)) missingChars.add(ch);
+      }
+      const missing = writeShapedFieldAppearance(outDoc, dd, fontSet, selectedVal, {
+        fontSize: Number(obj.fontSize) || 0,
+        isDropdown: true,
+      });
+      for (const ch of missing) missingChars.add(ch);
     }
   }
 
@@ -402,6 +597,8 @@ export async function applyFormFieldsToPdfDoc({
     }
     rg.defaultUpdateAppearances();
   }
+
+  return { missingChars: Array.from(missingChars) };
 }
 
 function decodeFieldName(obj) {

@@ -202,6 +202,7 @@ test('text tool stays active across multiple placements, click-away finishes fir
     // Placing an empty box and clicking away removes it while keeping Text tool active
     await page.mouse.click(pageBox.x + 80 * scale, pageBox.y + 340 * scale);
     await expect(pageWrap.locator('.ed-obj-text-wrap')).toHaveCount(4);
+    await expect(pageWrap.locator('.ed-obj-text-wrap').nth(3).locator('.ed-obj-text-editor')).toHaveAttribute('contenteditable', 'true');
     await page.mouse.click(pageBox.x + 420 * scale, pageBox.y + 80 * scale);
     await expect(pageWrap.locator('.ed-obj-text-wrap')).toHaveCount(3);
     await expect(textToolBtn).toHaveClass(/active/);

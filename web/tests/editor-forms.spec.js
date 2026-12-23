@@ -1,8 +1,13 @@
 import { test, expect } from '@playwright/test';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, StandardFonts } from 'pdf-lib';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+
+const execFileAsync = promisify(execFile);
 
 test('Form builder creates Text (Nepali), Checkbox, Radio group, and Dropdown (Nepali), enforces unique names, preserves & fills existing radio/dropdown, and supports undo/delete/duplicate/nudge', async ({ page }) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-forms-'));
@@ -259,3 +264,151 @@ test('Form builder works on a locked PDF via the shared password loader', async 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Form fields with mixed Nepali+English, Café 5€, and → ✓ 😀 render with per-run fonts, zero GID 0, and full pdftotext', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-forms-mixed-'));
+  const inputPdf = path.join(tmpDir, 'blank.pdf');
+  const outputPdf = path.join(tmpDir, 'mixed-forms.pdf');
+
+  try {
+    const doc = await PDFDocument.create();
+    doc.addPage([595, 842]);
+    await fs.writeFile(inputPdf, await doc.save());
+
+    await page.goto('/');
+    await page.locator('[data-tool-id="edit"]').click();
+    await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+
+    const canvas = page.locator('.editor-page-wrap[data-page="1"] .editor-overlay-canvas');
+    await expect(canvas).toBeVisible({ timeout: 15_000 });
+    const box = await canvas.boundingBox();
+    expect(box).not.toBeNull();
+
+    // 1. Text field with "नेपाल Sushan"
+    await page.locator('[data-ed-tool="form"]').click();
+    await page.locator('#p-form-kind').selectOption('text');
+    await page.mouse.move(box.x + 50, box.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 280, box.y + 92, { steps: 4 });
+    await page.mouse.up();
+    await page.locator('#p-form-name').fill('mixed_text');
+    await page.locator('#p-form-name').dispatchEvent('change');
+    await page.locator('#p-form-default').fill('नेपाल Sushan');
+    await page.locator('#p-form-default').dispatchEvent('change');
+
+    // 2. Text field with "Café 5€"
+    await page.locator('[data-ed-tool="form"]').click();
+    await page.locator('#p-form-kind').selectOption('text');
+    await page.mouse.move(box.x + 50, box.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 280, box.y + 152, { steps: 4 });
+    await page.mouse.up();
+    await page.locator('#p-form-name').fill('euro_text');
+    await page.locator('#p-form-name').dispatchEvent('change');
+    await page.locator('#p-form-default').fill('Café 5€');
+    await page.locator('#p-form-default').dispatchEvent('change');
+
+    // 3. Text field with "→ ✓ 😀" (→ and ✓ via Standard 14 fallback; 😀 omitted with warning)
+    await page.locator('[data-ed-tool="form"]').click();
+    await page.locator('#p-form-kind').selectOption('text');
+    await page.mouse.move(box.x + 50, box.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 280, box.y + 212, { steps: 4 });
+    await page.mouse.up();
+    await page.locator('#p-form-name').fill('sym_text');
+    await page.locator('#p-form-name').dispatchEvent('change');
+    await page.locator('#p-form-default').fill('→ ✓ 😀');
+    await page.locator('#p-form-default').dispatchEvent('change');
+
+    // 4. Dropdown with mixed Nepali + English options and default
+    await page.locator('[data-ed-tool="form"]').click();
+    await page.locator('#p-form-kind').selectOption('dropdown');
+    await page.mouse.move(box.x + 50, box.y + 240);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 280, box.y + 272, { steps: 4 });
+    await page.mouse.up();
+    await page.locator('#p-form-name').fill('mixed_dd');
+    await page.locator('#p-form-name').dispatchEvent('change');
+    await page.locator('#p-form-options').fill('नेपाल Sushan, Pokhara पोखरा');
+    await page.locator('#p-form-options').dispatchEvent('change');
+    await page.locator('#p-form-default').fill('नेपाल Sushan');
+    await page.locator('#p-form-default').dispatchEvent('change');
+
+    const [dl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#ed-apply-btn').click(),
+    ]);
+    await dl.saveAs(outputPdf);
+
+    // Expect unsupported-char warning toast for 😀 (not for →, ✓, or €)
+    const warnToast = page.locator('.toast').filter({ hasText: /not supported/i }).first();
+    await expect(warnToast).toBeVisible({ timeout: 10_000 });
+    await expect(warnToast).toContainText('😀');
+    await expect(warnToast).not.toContainText('→');
+    await expect(warnToast).not.toContainText('✓');
+    await expect(warnToast).not.toContainText('€');
+
+    // Reopen with pdf-lib: verify /V values are intact & editable and /DR /Font has both Noto fonts
+    const outBytes = await fs.readFile(outputPdf);
+    const outDoc = await PDFDocument.load(outBytes);
+    const outForm = outDoc.getForm();
+    expect(outForm.getTextField('mixed_text').getText()).toBe('नेपाल Sushan');
+    expect(outForm.getTextField('euro_text').getText()).toBe('Café 5€');
+    expect(outForm.getTextField('sym_text').getText()).toBe('→ ✓ 😀');
+    expect(outForm.getDropdown('mixed_dd').getSelected()).toEqual(['नेपाल Sushan']);
+
+    const dr = outDoc.context.lookupMaybe(outForm.acroForm.dict.get(PDFName.of('DR')), PDFDict);
+    expect(dr).toBeDefined();
+    const drFonts = outDoc.context.lookupMaybe(dr.get(PDFName.of('Font')), PDFDict);
+    expect(drFonts).toBeDefined();
+    const drFontNames = Array.from(drFonts.keys()).map((k) => k.decodeText());
+    expect(drFontNames.some((n) => n.includes('NotoSans-Regular'))).toBe(true);
+    expect(drFontNames.some((n) => n.includes('NotoSansDevanagari'))).toBe(true);
+
+    // Inspect every widget's /AP /N stream: assert ZERO .notdef (0000) glyph IDs
+    for (const fieldName of ['mixed_text', 'euro_text', 'sym_text', 'mixed_dd']) {
+      const f = outForm.getField(fieldName);
+      for (const w of f.acroField.getWidgets()) {
+        const ap = outDoc.context.lookupMaybe(w.dict.get(PDFName.of('AP')), PDFDict);
+        expect(ap, `${fieldName} should have /AP`).toBeDefined();
+        const nStream = outDoc.context.lookup(ap.get(PDFName.of('N')));
+        expect(nStream instanceof PDFRawStream, `${fieldName} /AP /N should be a stream`).toBe(true);
+        let raw = Buffer.from(nStream.contents);
+        const filter = nStream.dict.get(PDFName.of('Filter'));
+        if (filter && filter.toString() === '/FlateDecode') {
+          raw = zlib.inflateSync(raw);
+        }
+        const text = raw.toString('latin1');
+        const btBlocks = text.match(/BT[\s\S]*?ET/g) || [];
+        expect(btBlocks.length, `${fieldName} /AP /N should draw text`).toBeGreaterThan(0);
+        for (const block of btBlocks) {
+          const hexMatches = block.match(/<([0-9A-Fa-f]+)>/g) || [];
+          for (const hm of hexMatches) {
+            const hex = hm.slice(1, -1);
+            if (hex.length >= 4 && hex.length % 4 === 0) {
+              for (let i = 0; i < hex.length; i += 4) {
+                expect(hex.slice(i, i + 4), `${fieldName} emitted .notdef GID 0000`).not.toBe('0000');
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Verify pdftotext extracts all supported strings cleanly
+    const { stdout: extracted } = await execFileAsync('pdftotext', [outputPdf, '-']);
+    expect(extracted).toContain('नेपाल Sushan');
+    expect(extracted).toContain('Café 5€');
+    expect(extracted).toContain('→ ✓');
+    expect(extracted).not.toContain('😀');
+
+    // Render with pdftoppm and verify non-empty PNG output
+    const pngBase = path.join(tmpDir, 'mixed-forms');
+    await execFileAsync('pdftoppm', ['-png', '-r', '150', '-singlefile', outputPdf, pngBase]);
+    const stat = await fs.stat(`${pngBase}.png`);
+    expect(stat.size).toBeGreaterThan(2000);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
