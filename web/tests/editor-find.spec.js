@@ -174,3 +174,43 @@ test('editor Find reports "No searchable text on this page" for a scanned PDF wi
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('editor Find resets counter to 1 / 3 when typing a new query ("second line") after navigating to later matches', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-find-reset-'));
+  const inputPdf = path.join(tmpDir, 'three-pages.pdf');
+
+  try {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 1; i <= 3; i++) {
+      const p = doc.addPage([595, 842]);
+      p.drawText(`First line of page ${i}`, { x: 50, y: 760, size: 16, font });
+      p.drawText(`Second line of page ${i}`, { x: 50, y: 720, size: 16, font });
+    }
+    await fs.writeFile(inputPdf, await doc.save());
+
+    await page.goto('/');
+    await page.locator('[data-tool-id="edit"]').click();
+    await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+    await expect(page.locator('.editor-page-wrap[data-page="1"]')).toBeVisible({ timeout: 15_000 });
+
+    await page.locator('#ed-find-btn').click();
+    await expect(page.locator('#ed-find-bar')).toBeVisible();
+
+    // Search "First line" and step to match 3 / 3 (on page 3)
+    await page.locator('#ed-find-input').fill('First line');
+    await expect(page.locator('#ed-find-count')).toHaveText('1 / 3');
+    await page.locator('#ed-find-next').click();
+    await expect(page.locator('#ed-find-count')).toHaveText('2 / 3');
+    await page.locator('#ed-find-next').click();
+    await expect(page.locator('#ed-find-count')).toHaveText('3 / 3');
+
+    // Type a new query "second line": counter must reset to 1 / 3 (match on page 1)
+    await page.locator('#ed-find-input').fill('second line');
+    await expect(page.locator('#ed-find-count')).toHaveText('1 / 3');
+    await expect(page.locator('.editor-page-wrap[data-page="1"] .ed-find-hit.active')).toHaveCount(1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

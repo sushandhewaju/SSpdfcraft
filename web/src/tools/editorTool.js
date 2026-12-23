@@ -3024,10 +3024,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       return;
     }
 
-    const curPage = state.currentPage || 1;
-    let startIdx = allMatches.findIndex((m) => m.page >= curPage);
-    if (startIdx < 0) startIdx = 0;
-    await goToFindMatch(startIdx);
+    await goToFindMatch(0);
   }
 
   function openFindBar() {
