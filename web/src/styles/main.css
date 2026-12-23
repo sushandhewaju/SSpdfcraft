@@ -1171,12 +1171,18 @@ button, input, select, textarea {
 .editor-propbar {
   background: var(--surface-subtle);
   border-bottom: 1px solid var(--border);
-  padding: 6px 16px;
+  padding: 0 16px;
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  min-height: 38px;
+  flex-wrap: nowrap;
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 12.5px;
 }
 
@@ -1184,6 +1190,7 @@ button, input, select, textarea {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .prop-item label {
@@ -1208,6 +1215,56 @@ button, input, select, textarea {
   border: 1px solid var(--border-strong);
   background: var(--surface);
   cursor: pointer;
+}
+
+.ed-form-popover {
+  position: absolute;
+  z-index: 42;
+  width: 264px;
+  max-width: calc(100% - 16px);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.ed-form-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--text);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ed-form-popover-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ed-form-popover-field label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.ed-form-popover-field .prop-input {
+  width: 100%;
+}
+
+.ed-form-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .editor-body {
@@ -2030,9 +2087,9 @@ button, input, select, textarea {
     display: none;
   }
   .editor-propbar {
-    padding: 6px 8px;
+    padding: 0 8px;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     max-width: 100%;
   }
   .editor-sidebar {

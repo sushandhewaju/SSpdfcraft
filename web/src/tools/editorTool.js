@@ -270,6 +270,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <aside class="editor-sidebar" id="ed-sidebar"></aside>
         <section class="editor-stage" id="ed-stage"></section>
         ${formFields.length > 0 ? `<aside class="editor-form-panel" id="ed-form-panel"></aside>` : ''}
+        <div class="ed-form-popover hidden" id="ed-form-popover" role="region" aria-label="Form field properties"></div>
         <div class="editor-find-bar hidden" id="ed-find-bar" role="search" aria-label="Find in PDF">
           <div class="editor-find-row">
             <input type="text" class="form-input ed-find-input" id="ed-find-input" placeholder="Find in document…" autocomplete="off" />
@@ -290,6 +291,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   `;
 
   const propbar = root.querySelector('#ed-propbar');
+  const editorBody = root.querySelector('.editor-body');
+  const formPopover = root.querySelector('#ed-form-popover');
   const sidebar = root.querySelector('#ed-sidebar');
   const stage = root.querySelector('#ed-stage');
   const imgInput = root.querySelector('#ed-img-input');
@@ -508,6 +511,36 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
     toolbar.style.left = `${left}px`;
     toolbar.style.top = `${Math.round(top)}px`;
+    positionFormPopover();
+  }
+
+  function positionFormPopover() {
+    if (!formPopover || formPopover.classList.contains('hidden')) return;
+    const sel = getSelectedObject();
+    if (!sel || sel.type !== 'form') return;
+    if (!editorBody) return;
+
+    const bodyRect = editorBody.getBoundingClientRect();
+    if (bodyRect.width === 0) return;
+
+    const formPanelEl = root.querySelector('#ed-form-panel');
+    const rightOffset = (formPanelEl ? formPanelEl.offsetWidth : 0) + 12;
+    const popH = formPopover.offsetHeight || 220;
+    const pad = 10;
+
+    let top = pad;
+    const el = getSelectedElement(sel);
+    if (el) {
+      const elRect = el.getBoundingClientRect();
+      if (elRect.width > 0) {
+        top = elRect.top - bodyRect.top;
+      }
+    }
+    top = Math.max(pad, Math.min(Math.max(pad, bodyRect.height - popH - pad), top));
+
+    formPopover.style.left = 'auto';
+    formPopover.style.right = `${rightOffset}px`;
+    formPopover.style.top = `${Math.round(top)}px`;
   }
 
   function updateFloatingAngleBadge() {
@@ -853,13 +886,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       `;
     } else if (state.tool === 'form' || sel?.type === 'form') {
       const nextKind = state.formFieldKind;
-      const selKind = sel?.type === 'form' ? sel.fieldKind : null;
-      const formObjs = state.objects.filter((o) => o.type === 'form');
-      const formCheck = sel?.type === 'form' ? validateFormFieldObjects(formObjs, existingFieldNameSet) : { ok: true };
-      const showErr = sel?.type === 'form' && !formCheck.ok && formCheck.obj?.id === sel.id;
-
-      const pickerRow = state.tool === 'form' ? `
-        <div class="prop-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;">
+      if (state.tool === 'form') {
+        html = `
           <span class="prop-item"><label>Next Field</label>
             <select class="prop-select" id="p-form-kind">
               <option value="text" ${nextKind === 'text' ? 'selected' : ''}>Text Field</option>
@@ -873,65 +901,11 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
               <input class="prop-input" id="p-form-group-default" type="text" value="${escapeHtml(state.formRadioGroup)}" style="width:130px;" />
             </span>
           ` : ''}
-          ${nextKind === 'dropdown' && sel?.type !== 'form' ? `
-            <span class="prop-item" style="align-items:flex-start;"><label style="padding-top:4px;">Options</label>
-              <textarea class="prop-input" id="p-form-options-default" rows="2" placeholder="One option per line (commas also accepted)" style="width:220px;min-height:42px;resize:vertical;font-family:inherit;line-height:1.3;">${escapeHtml(state.formDropdownOptions)}</textarea>
-            </span>
-            <span style="font-size:11px;color:var(--text-muted);">One option per line (commas also accepted)</span>
-          ` : ''}
           <span style="color:var(--text-muted);margin-left:auto;font-size:12px;">Click or drag on a page to place a ${nextKind} field</span>
-        </div>
-      ` : '';
-
-      const selectedRow = sel?.type === 'form' ? `
-        <div class="prop-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;${pickerRow ? 'border-top:1px solid var(--border);padding-top:6px;' : ''}">
-          <span class="prop-item"><label>${selKind === 'radio' ? 'Group Name' : 'Field Name'}</label>
-            <input class="prop-input" id="p-form-name" type="text" value="${escapeHtml(sel.fieldName || '')}" style="width:130px;" />
-          </span>
-          ${selKind === 'text' ? `
-            <span class="prop-item"><label>Default</label>
-              <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" placeholder="Default text (Nepali/English)" style="width:155px;" />
-            </span>
-            <span class="prop-item"><label>Size</label>
-              <input class="prop-input" id="p-form-fontsize" type="number" min="6" max="48" value="${sel.fontSize || 12}" style="width:54px;" />
-            </span>
-            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
-              <input type="checkbox" id="p-form-multiline" ${sel.multiline ? 'checked' : ''} /><span>Multiline</span>
-            </label>
-          ` : ''}
-          ${selKind === 'checkbox' ? `
-            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
-              <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Checked</span>
-            </label>
-          ` : ''}
-          ${selKind === 'radio' ? `
-            <span class="prop-item"><label>Option</label>
-              <input class="prop-input" id="p-form-radio-val" type="text" value="${escapeHtml(sel.radioValue || '')}" style="width:105px;" />
-            </span>
-            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
-              <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Selected</span>
-            </label>
-          ` : ''}
-          ${selKind === 'dropdown' ? `
-            <span class="prop-item" style="align-items:flex-start;"><label style="padding-top:4px;">Options</label>
-              <textarea class="prop-input" id="p-form-options" rows="2" placeholder="One option per line (commas also accepted)" style="width:220px;min-height:42px;resize:vertical;font-family:inherit;line-height:1.3;">${escapeHtml(sel.optionsText || '')}</textarea>
-            </span>
-            <span class="prop-hint" style="font-size:11px;color:var(--text-muted);">One per line (or comma-separated)</span>
-            <span class="prop-item"><label>Default</label>
-              <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" style="width:110px;" />
-            </span>
-          ` : ''}
-          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
-            <input type="checkbox" id="p-form-required" ${sel.required ? 'checked' : ''} /><span>Required</span>
-          </label>
-          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
-            <input type="checkbox" id="p-form-readonly" ${sel.readOnly ? 'checked' : ''} /><span>Read-only</span>
-          </label>
-          <span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;${showErr ? '' : 'display:none;'}">${showErr ? escapeHtml(formCheck.error) : ''}</span>
-        </div>
-      ` : '<span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;display:none;"></span>';
-
-      html = `${pickerRow}${selectedRow}`;
+        `;
+      } else {
+        html = `<span style="color:var(--text-muted);">Editing selected ${escapeHtml(sel.fieldKind)} field — drag to move or resize</span>`;
+      }
     } else if (state.tool === 'redact' || sel?.type === 'redact') {
       const rCol = sel?.type === 'redact' ? sel.fill : state.redactColor;
       html = `
@@ -1167,10 +1141,95 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         renderPageObjects(sel.page);
       }
     });
+    if (formPopover) {
+      if (sel?.type === 'form') {
+        const selKind = sel.fieldKind;
+        const kindLabel =
+          selKind === 'text'
+            ? 'Text Field'
+            : selKind === 'checkbox'
+            ? 'Checkbox'
+            : selKind === 'radio'
+            ? 'Radio Button'
+            : 'Dropdown';
+        const formObjs = state.objects.filter((o) => o.type === 'form');
+        const formCheck = validateFormFieldObjects(formObjs, existingFieldNameSet);
+        const showErr = !formCheck.ok && formCheck.obj?.id === sel.id;
+
+        formPopover.innerHTML = `
+          <div class="ed-form-popover-head">
+            <span>${kindLabel}</span>
+            <button type="button" class="icon-btn" id="p-form-pop-close" title="Close properties" aria-label="Close properties" style="width:22px;height:22px;font-size:15px;">&times;</button>
+          </div>
+          <div class="ed-form-popover-field">
+            <label for="p-form-name">${selKind === 'radio' ? 'Group Name' : 'Field Name'}</label>
+            <input class="prop-input" id="p-form-name" type="text" value="${escapeHtml(sel.fieldName || '')}" />
+          </div>
+          ${selKind === 'text' ? `
+            <div class="ed-form-popover-field">
+              <label for="p-form-default">Default Value</label>
+              <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" placeholder="Default text (Nepali/English)" />
+            </div>
+            <div class="ed-form-popover-row">
+              <span class="prop-item"><label for="p-form-fontsize">Size</label>
+                <input class="prop-input" id="p-form-fontsize" type="number" min="6" max="48" value="${sel.fontSize || 12}" style="width:58px;" />
+              </span>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" id="p-form-multiline" ${sel.multiline ? 'checked' : ''} /><span>Multiline</span>
+              </label>
+            </div>
+          ` : ''}
+          ${selKind === 'checkbox' ? `
+            <div class="ed-form-popover-row">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Checked</span>
+              </label>
+            </div>
+          ` : ''}
+          ${selKind === 'radio' ? `
+            <div class="ed-form-popover-field">
+              <label for="p-form-radio-val">Option Value</label>
+              <input class="prop-input" id="p-form-radio-val" type="text" value="${escapeHtml(sel.radioValue || '')}" />
+            </div>
+            <div class="ed-form-popover-row">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Selected</span>
+              </label>
+            </div>
+          ` : ''}
+          ${selKind === 'dropdown' ? `
+            <div class="ed-form-popover-field">
+              <label for="p-form-options">Options</label>
+              <textarea class="prop-input" id="p-form-options" rows="3" placeholder="One option per line (commas also accepted)" style="min-height:58px;resize:vertical;font-family:inherit;line-height:1.35;">${escapeHtml(sel.optionsText || '')}</textarea>
+              <span class="prop-hint" style="font-size:11px;color:var(--text-muted);">One option per line (commas also accepted)</span>
+            </div>
+            <div class="ed-form-popover-field">
+              <label for="p-form-default">Default Selected</label>
+              <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" />
+            </div>
+          ` : ''}
+          <div class="ed-form-popover-row">
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="p-form-required" ${sel.required ? 'checked' : ''} /><span>Required</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="p-form-readonly" ${sel.readOnly ? 'checked' : ''} /><span>Read-only</span>
+            </label>
+          </div>
+          <span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;${showErr ? '' : 'display:none;'}">${showErr ? escapeHtml(formCheck.error) : ''}</span>
+        `;
+        formPopover.classList.remove('hidden');
+        positionFormPopover();
+      } else {
+        formPopover.classList.add('hidden');
+        formPopover.innerHTML = '';
+      }
+    }
+
     const syncFormValidationUI = () => {
       const formObjs = state.objects.filter((o) => o.type === 'form');
       const check = validateFormFieldObjects(formObjs, existingFieldNameSet);
-      const errEl = propbar.querySelector('#p-form-error');
+      const errEl = formPopover?.querySelector('#p-form-error') || propbar.querySelector('#p-form-error');
       if (errEl) {
         if (!check.ok) {
           errEl.textContent = check.error;
@@ -1210,32 +1269,32 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     propbar.querySelector('#p-form-group-default')?.addEventListener('input', (e) => {
       state.formRadioGroup = e.target.value;
     });
-    propbar.querySelector('#p-form-options-default')?.addEventListener('input', (e) => {
-      state.formDropdownOptions = e.target.value;
+    formPopover?.querySelector('#p-form-pop-close')?.addEventListener('click', () => {
+      selectObjectInPlace(null);
     });
-    propbar.querySelector('#p-form-name')?.addEventListener('input', (e) => {
+    formPopover?.querySelector('#p-form-name')?.addEventListener('input', (e) => {
       if (sel?.type !== 'form') return;
       sel.fieldName = e.target.value;
       if (sel.fieldKind === 'radio') state.formRadioGroup = e.target.value;
       syncFormValidationUI();
     });
-    propbar.querySelector('#p-form-default')?.addEventListener('input', (e) => {
+    formPopover?.querySelector('#p-form-default')?.addEventListener('input', (e) => {
       if (sel?.type !== 'form') return;
       sel.defaultValue = e.target.value;
       syncFormValidationUI();
     });
-    propbar.querySelector('#p-form-fontsize')?.addEventListener('change', (e) => {
+    formPopover?.querySelector('#p-form-fontsize')?.addEventListener('change', (e) => {
       if (sel?.type !== 'form') return;
       snapshot();
       sel.fontSize = Math.max(6, Math.min(48, parseInt(e.target.value, 10) || 12));
       state.formFontSize = sel.fontSize;
     });
-    propbar.querySelector('#p-form-multiline')?.addEventListener('change', (e) => {
+    formPopover?.querySelector('#p-form-multiline')?.addEventListener('change', (e) => {
       if (sel?.type !== 'form') return;
       snapshot();
       sel.multiline = e.target.checked;
     });
-    propbar.querySelector('#p-form-checked')?.addEventListener('change', (e) => {
+    formPopover?.querySelector('#p-form-checked')?.addEventListener('change', (e) => {
       if (sel?.type !== 'form') return;
       snapshot();
       if (sel.fieldKind === 'radio' && e.target.checked) {
@@ -1249,22 +1308,22 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       sel.checked = e.target.checked;
       syncFormValidationUI();
     });
-    propbar.querySelector('#p-form-radio-val')?.addEventListener('input', (e) => {
+    formPopover?.querySelector('#p-form-radio-val')?.addEventListener('input', (e) => {
       if (sel?.type !== 'form') return;
       sel.radioValue = e.target.value;
       syncFormValidationUI();
     });
-    propbar.querySelector('#p-form-options')?.addEventListener('input', (e) => {
+    formPopover?.querySelector('#p-form-options')?.addEventListener('input', (e) => {
       if (sel?.type !== 'form') return;
       sel.optionsText = e.target.value;
       syncFormValidationUI();
     });
-    propbar.querySelector('#p-form-required')?.addEventListener('change', (e) => {
+    formPopover?.querySelector('#p-form-required')?.addEventListener('change', (e) => {
       if (sel?.type !== 'form') return;
       snapshot();
       sel.required = e.target.checked;
     });
-    propbar.querySelector('#p-form-readonly')?.addEventListener('change', (e) => {
+    formPopover?.querySelector('#p-form-readonly')?.addEventListener('change', (e) => {
       if (sel?.type !== 'form') return;
       snapshot();
       sel.readOnly = e.target.checked;
@@ -1598,6 +1657,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             }
           }
           setCurrentPageIndicator(closestPage);
+          positionFormPopover();
         });
       },
       { passive: true }

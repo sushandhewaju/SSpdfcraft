@@ -495,4 +495,76 @@ test('Form tool keeps field-type picker visible, places text, checkbox, two radi
   }
 });
 
+test('Form tool keeps properties bar fixed height so page canvas top does not move when placing, selecting, and deselecting fields', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-forms-nojump-'));
+  const inputPdf = path.join(tmpDir, 'blank.pdf');
+
+  try {
+    const doc = await PDFDocument.create();
+    doc.addPage([595, 842]);
+    await fs.writeFile(inputPdf, await doc.save());
+
+    await page.goto('/');
+    await page.locator('[data-tool-id="edit"]').click();
+    await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+
+    const canvas = page.locator('.editor-page-wrap[data-page="1"] .editor-overlay-canvas');
+    await expect(canvas).toBeVisible({ timeout: 15_000 });
+
+    const getCanvasTop = async () => (await canvas.boundingBox()).y;
+    const baseTop = await getCanvasTop();
+    const baseBarH = (await page.locator('#ed-propbar').boundingBox()).height;
+
+    const assertNoJump = async (stepLabel) => {
+      const top = await getCanvasTop();
+      const barH = (await page.locator('#ed-propbar').boundingBox()).height;
+      expect(Math.abs(top - baseTop), `${stepLabel}: canvas top moved (${baseTop} -> ${top})`).toBeLessThanOrEqual(1);
+      expect(Math.abs(barH - baseBarH), `${stepLabel}: propbar height changed (${baseBarH} -> ${barH})`).toBeLessThanOrEqual(1);
+    };
+
+    // 1. Switch to Form tool
+    await page.locator('[data-ed-tool="form"]').click();
+    await expect(page.locator('#p-form-kind')).toBeVisible();
+    await assertNoJump('activate Form tool');
+
+    // 2. Place a Text field (floating properties panel appears beside it)
+    const b1 = await canvas.boundingBox();
+    await page.mouse.move(b1.x + 50, b1.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(b1.x + 230, b1.y + 110, { steps: 3 });
+    await page.mouse.up();
+    await expect(page.locator('#ed-form-popover')).toBeVisible();
+    await assertNoJump('after placing text field');
+
+    // 3. Switch Next Field to Dropdown and place a Dropdown (multi-line options textarea in popover)
+    await page.locator('#p-form-kind').selectOption('dropdown');
+    await assertNoJump('switch Next Field to dropdown');
+    await page.mouse.move(b1.x + 50, b1.y + 220);
+    await page.mouse.down();
+    await page.mouse.move(b1.x + 230, b1.y + 252, { steps: 3 });
+    await page.mouse.up();
+    await expect(page.locator('textarea#p-form-options')).toBeVisible();
+    await assertNoJump('after placing dropdown field');
+
+    // 4. Select the first (text) field again
+    await page.locator('[data-obj-type="form"][data-field-kind="text"]').first().click();
+    await expect(page.locator('#p-form-default')).toBeVisible();
+    await assertNoJump('re-selecting text field');
+
+    // 5. Deselect via popover close button
+    await page.locator('#p-form-pop-close').click();
+    await expect(page.locator('#ed-form-popover')).toBeHidden();
+    await assertNoJump('after deselecting field');
+
+    // 6. Switch across other tools (Text, Link, Redact, Select)
+    for (const t of ['text', 'link', 'redact', 'select']) {
+      await page.locator(`[data-ed-tool="${t}"]`).click();
+      await assertNoJump(`switch to ${t} tool`);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
