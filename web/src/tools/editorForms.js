@@ -183,13 +183,19 @@ function writeShapedFieldAppearance(
 }
 
 /**
- * Parses dropdown options from comma- or newline-separated user text.
+ * Parses dropdown options from newline- or comma-separated user text.
+ * Trims whitespace and drops empty and duplicate entries (preserving first-seen order).
  */
 export function parseDropdownOptions(raw) {
-  return String(raw ?? '')
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const part of String(raw ?? '').split(/[\n,]/)) {
+    const trimmed = part.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 /**

@@ -80,8 +80,7 @@ test('Form builder creates Text (Nepali), Checkbox, Radio group, and Dropdown (N
     await page.keyboard.press('Delete');
     await expect(page.locator('[data-obj-type="form"][data-field-kind="text"]')).toHaveCount(1);
 
-    // 3. Place a Checkbox (checked by default)
-    await page.locator('[data-ed-tool="form"]').click();
+    // 3. Place a Checkbox (checked by default) without re-clicking the Form button
     await page.locator('#p-form-kind').selectOption('checkbox');
     await page.mouse.click(p1Box.x + 65, p1Box.y + 250);
     await expect(page.locator('[data-obj-type="form"][data-field-kind="checkbox"]')).toHaveCount(1);
@@ -101,22 +100,18 @@ test('Form builder creates Text (Nepali), Checkbox, Radio group, and Dropdown (N
     await page.locator('#p-form-name').fill('agree_terms');
     await expect(page.locator('#p-form-error')).toBeHidden();
 
-    // 4. Place a 2-option Radio Group sharing group name "delivery_mode"
-    await page.locator('[data-ed-tool="form"]').click();
+    // 4. Place a 2-option Radio Group sharing group name "delivery_mode" without re-clicking Form
     await page.locator('#p-form-kind').selectOption('radio');
     await page.locator('#p-form-group-default').fill('delivery_mode');
     await page.mouse.click(p1Box.x + 65, p1Box.y + 300);
     await page.locator('#p-form-radio-val').fill('Express');
     await page.locator('#p-form-checked').check();
 
-    await page.locator('[data-ed-tool="form"]').click();
-    await page.locator('#p-form-kind').selectOption('radio');
     await page.mouse.click(p1Box.x + 140, p1Box.y + 300);
     await page.locator('#p-form-radio-val').fill('Standard');
     await expect(page.locator('[data-obj-type="form"][data-field-kind="radio"]')).toHaveCount(2);
 
-    // 5. Place a Dropdown with Nepali + English options
-    await page.locator('[data-ed-tool="form"]').click();
+    // 5. Place a Dropdown with Nepali + English options without re-clicking Form
     await page.locator('#p-form-kind').selectOption('dropdown');
     await page.mouse.move(p1Box.x + 50, p1Box.y + 350);
     await page.mouse.down();
@@ -296,9 +291,7 @@ test('Form fields with mixed Nepali+English, Café 5€, and → ✓ 😀 render
     await page.locator('#p-form-default').fill('नेपाल Sushan');
     await page.locator('#p-form-default').dispatchEvent('change');
 
-    // 2. Text field with "Café 5€"
-    await page.locator('[data-ed-tool="form"]').click();
-    await page.locator('#p-form-kind').selectOption('text');
+    // 2. Text field with "Café 5€" (without re-clicking Form)
     await page.mouse.move(box.x + 50, box.y + 120);
     await page.mouse.down();
     await page.mouse.move(box.x + 280, box.y + 152, { steps: 4 });
@@ -308,9 +301,7 @@ test('Form fields with mixed Nepali+English, Café 5€, and → ✓ 😀 render
     await page.locator('#p-form-default').fill('Café 5€');
     await page.locator('#p-form-default').dispatchEvent('change');
 
-    // 3. Text field with "→ ✓ 😀" (→ and ✓ via Standard 14 fallback; 😀 omitted with warning)
-    await page.locator('[data-ed-tool="form"]').click();
-    await page.locator('#p-form-kind').selectOption('text');
+    // 3. Text field with "→ ✓ 😀" (without re-clicking Form)
     await page.mouse.move(box.x + 50, box.y + 180);
     await page.mouse.down();
     await page.mouse.move(box.x + 280, box.y + 212, { steps: 4 });
@@ -320,8 +311,7 @@ test('Form fields with mixed Nepali+English, Café 5€, and → ✓ 😀 render
     await page.locator('#p-form-default').fill('→ ✓ 😀');
     await page.locator('#p-form-default').dispatchEvent('change');
 
-    // 4. Dropdown with mixed Nepali + English options and default
-    await page.locator('[data-ed-tool="form"]').click();
+    // 4. Dropdown with mixed Nepali + English options and default (without re-clicking Form)
     await page.locator('#p-form-kind').selectOption('dropdown');
     await page.mouse.move(box.x + 50, box.y + 240);
     await page.mouse.down();
@@ -411,4 +401,98 @@ test('Form fields with mixed Nepali+English, Café 5€, and → ✓ 😀 render
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Form tool keeps field-type picker visible, places text, checkbox, two radios, and dropdown in a row with multi-line deduplicated options', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-forms-row-'));
+  const inputPdf = path.join(tmpDir, 'blank.pdf');
+  const outputPdf = path.join(tmpDir, 'row-forms.pdf');
+
+  try {
+    const doc = await PDFDocument.create();
+    doc.addPage([595, 842]);
+    await fs.writeFile(inputPdf, await doc.save());
+
+    await page.goto('/');
+    await page.locator('[data-tool-id="edit"]').click();
+    await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+
+    const canvas = page.locator('.editor-page-wrap[data-page="1"] .editor-overlay-canvas');
+    await expect(canvas).toBeVisible({ timeout: 15_000 });
+    const box = await canvas.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Click Form tool ONCE
+    await page.locator('[data-ed-tool="form"]').click();
+    const kindPicker = page.locator('#p-form-kind');
+    await expect(kindPicker).toBeVisible();
+
+    // 1. Text field
+    await kindPicker.selectOption('text');
+    await page.mouse.move(box.x + 40, box.y + 70);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 220, box.y + 100, { steps: 3 });
+    await page.mouse.up();
+    await expect(page.locator('[data-obj-type="form"][data-field-kind="text"]')).toHaveCount(1);
+    await page.locator('#p-form-name').fill('applicant_name');
+    await page.locator('#p-form-default').fill('Sushan');
+
+    // Picker stays visible while text field is selected; changing it only affects NEXT placement
+    await expect(kindPicker).toBeVisible();
+    await kindPicker.selectOption('checkbox');
+    await expect(page.locator('[data-obj-type="form"][data-field-kind="text"]')).toHaveCount(1);
+
+    // 2. Checkbox (without re-clicking Form)
+    await canvas.click({ position: { x: 60, y: 160 } });
+    await expect(page.locator('[data-obj-type="form"][data-field-kind="checkbox"]')).toHaveCount(1);
+    await page.locator('#p-form-name').fill('confirm_box');
+    await page.locator('#p-form-checked').check();
+
+    // 3. Two Radios in a row (without re-clicking Form)
+    await expect(kindPicker).toBeVisible();
+    await kindPicker.selectOption('radio');
+    await page.locator('#p-form-group-default').fill('contact_pref');
+    await canvas.click({ position: { x: 60, y: 230 } });
+    await page.locator('#p-form-radio-val').fill('Email');
+    await page.locator('#p-form-checked').check();
+
+    await canvas.click({ position: { x: 160, y: 230 } });
+    await page.locator('#p-form-radio-val').fill('Phone');
+    await expect(page.locator('[data-obj-type="form"][data-field-kind="radio"]')).toHaveCount(2);
+
+    // 4. Dropdown with multi-line options (plus blanks, whitespace, and duplicates)
+    await expect(kindPicker).toBeVisible();
+    await kindPicker.selectOption('dropdown');
+    const ddBox = await canvas.boundingBox();
+    await page.mouse.move(ddBox.x + 40, ddBox.y + 300);
+    await page.mouse.down();
+    await page.mouse.move(ddBox.x + 240, ddBox.y + 332, { steps: 3 });
+    await page.mouse.up();
+    await page.locator('#p-form-name').fill('province_dd');
+
+    const optsTextarea = page.locator('textarea#p-form-options');
+    await expect(optsTextarea).toBeVisible();
+    await expect(page.locator('.prop-hint')).toContainText(/line/i);
+    await optsTextarea.fill('  Bagmati  \n\nGandaki\nBagmati\nLumbini, Gandaki\n  ');
+    await page.locator('#p-form-default').fill('Gandaki');
+
+    const [dl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#ed-apply-btn').click(),
+    ]);
+    await dl.saveAs(outputPdf);
+
+    const outDoc = await PDFDocument.load(await fs.readFile(outputPdf));
+    const form = outDoc.getForm();
+    expect(form.getTextField('applicant_name').getText()).toBe('Sushan');
+    expect(form.getCheckBox('confirm_box').isChecked()).toBe(true);
+    expect(form.getRadioGroup('contact_pref').getOptions()).toEqual(['Email', 'Phone']);
+    expect(form.getRadioGroup('contact_pref').getSelected()).toBe('Email');
+    const dd = form.getDropdown('province_dd');
+    expect(dd.getOptions()).toEqual(['Bagmati', 'Gandaki', 'Lumbini']);
+    expect(dd.getSelected()).toEqual(['Gandaki']);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

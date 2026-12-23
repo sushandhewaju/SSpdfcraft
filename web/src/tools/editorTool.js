@@ -851,16 +851,43 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
         <span style="color:var(--text-muted);margin-left:auto;">${sel?.type === 'link' ? 'Edit selected link or drag to move/resize' : 'Drag on a page to place a clickable link'}</span>
       `;
     } else if (state.tool === 'form' || sel?.type === 'form') {
-      const fKind = sel?.type === 'form' ? sel.fieldKind : state.formFieldKind;
+      const nextKind = state.formFieldKind;
+      const selKind = sel?.type === 'form' ? sel.fieldKind : null;
       const formObjs = state.objects.filter((o) => o.type === 'form');
       const formCheck = sel?.type === 'form' ? validateFormFieldObjects(formObjs, existingFieldNameSet) : { ok: true };
       const showErr = sel?.type === 'form' && !formCheck.ok && formCheck.obj?.id === sel.id;
-      if (sel?.type === 'form') {
-        html = `
-          <span class="prop-item"><label>${fKind === 'radio' ? 'Group Name' : 'Field Name'}</label>
+
+      const pickerRow = state.tool === 'form' ? `
+        <div class="prop-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;">
+          <span class="prop-item"><label>Next Field</label>
+            <select class="prop-select" id="p-form-kind">
+              <option value="text" ${nextKind === 'text' ? 'selected' : ''}>Text Field</option>
+              <option value="checkbox" ${nextKind === 'checkbox' ? 'selected' : ''}>Checkbox</option>
+              <option value="radio" ${nextKind === 'radio' ? 'selected' : ''}>Radio Button</option>
+              <option value="dropdown" ${nextKind === 'dropdown' ? 'selected' : ''}>Dropdown</option>
+            </select>
+          </span>
+          ${nextKind === 'radio' ? `
+            <span class="prop-item"><label>Next Group</label>
+              <input class="prop-input" id="p-form-group-default" type="text" value="${escapeHtml(state.formRadioGroup)}" style="width:130px;" />
+            </span>
+          ` : ''}
+          ${nextKind === 'dropdown' && sel?.type !== 'form' ? `
+            <span class="prop-item" style="align-items:flex-start;"><label style="padding-top:4px;">Options</label>
+              <textarea class="prop-input" id="p-form-options-default" rows="2" placeholder="One option per line (commas also accepted)" style="width:220px;min-height:42px;resize:vertical;font-family:inherit;line-height:1.3;">${escapeHtml(state.formDropdownOptions)}</textarea>
+            </span>
+            <span style="font-size:11px;color:var(--text-muted);">One option per line (commas also accepted)</span>
+          ` : ''}
+          <span style="color:var(--text-muted);margin-left:auto;font-size:12px;">Click or drag on a page to place a ${nextKind} field</span>
+        </div>
+      ` : '';
+
+      const selectedRow = sel?.type === 'form' ? `
+        <div class="prop-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;${pickerRow ? 'border-top:1px solid var(--border);padding-top:6px;' : ''}">
+          <span class="prop-item"><label>${selKind === 'radio' ? 'Group Name' : 'Field Name'}</label>
             <input class="prop-input" id="p-form-name" type="text" value="${escapeHtml(sel.fieldName || '')}" style="width:130px;" />
           </span>
-          ${fKind === 'text' ? `
+          ${selKind === 'text' ? `
             <span class="prop-item"><label>Default</label>
               <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" placeholder="Default text (Nepali/English)" style="width:155px;" />
             </span>
@@ -871,12 +898,12 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
               <input type="checkbox" id="p-form-multiline" ${sel.multiline ? 'checked' : ''} /><span>Multiline</span>
             </label>
           ` : ''}
-          ${fKind === 'checkbox' ? `
+          ${selKind === 'checkbox' ? `
             <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
               <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Checked</span>
             </label>
           ` : ''}
-          ${fKind === 'radio' ? `
+          ${selKind === 'radio' ? `
             <span class="prop-item"><label>Option</label>
               <input class="prop-input" id="p-form-radio-val" type="text" value="${escapeHtml(sel.radioValue || '')}" style="width:105px;" />
             </span>
@@ -884,10 +911,11 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
               <input type="checkbox" id="p-form-checked" ${sel.checked ? 'checked' : ''} /><span>Selected</span>
             </label>
           ` : ''}
-          ${fKind === 'dropdown' ? `
-            <span class="prop-item"><label>Options</label>
-              <input class="prop-input" id="p-form-options" type="text" value="${escapeHtml(sel.optionsText || '')}" placeholder="Opt 1, Opt 2" style="width:180px;" />
+          ${selKind === 'dropdown' ? `
+            <span class="prop-item" style="align-items:flex-start;"><label style="padding-top:4px;">Options</label>
+              <textarea class="prop-input" id="p-form-options" rows="2" placeholder="One option per line (commas also accepted)" style="width:220px;min-height:42px;resize:vertical;font-family:inherit;line-height:1.3;">${escapeHtml(sel.optionsText || '')}</textarea>
             </span>
+            <span class="prop-hint" style="font-size:11px;color:var(--text-muted);">One per line (or comma-separated)</span>
             <span class="prop-item"><label>Default</label>
               <input class="prop-input" id="p-form-default" type="text" value="${escapeHtml(sel.defaultValue || '')}" style="width:110px;" />
             </span>
@@ -899,31 +927,10 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
             <input type="checkbox" id="p-form-readonly" ${sel.readOnly ? 'checked' : ''} /><span>Read-only</span>
           </label>
           <span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;${showErr ? '' : 'display:none;'}">${showErr ? escapeHtml(formCheck.error) : ''}</span>
-        `;
-      } else {
-        html = `
-          <span class="prop-item"><label>Field Type</label>
-            <select class="prop-select" id="p-form-kind">
-              <option value="text" ${fKind === 'text' ? 'selected' : ''}>Text Field</option>
-              <option value="checkbox" ${fKind === 'checkbox' ? 'selected' : ''}>Checkbox</option>
-              <option value="radio" ${fKind === 'radio' ? 'selected' : ''}>Radio Button</option>
-              <option value="dropdown" ${fKind === 'dropdown' ? 'selected' : ''}>Dropdown</option>
-            </select>
-          </span>
-          ${fKind === 'radio' ? `
-            <span class="prop-item"><label>Group Name</label>
-              <input class="prop-input" id="p-form-group-default" type="text" value="${escapeHtml(state.formRadioGroup)}" style="width:130px;" />
-            </span>
-          ` : ''}
-          ${fKind === 'dropdown' ? `
-            <span class="prop-item"><label>Options</label>
-              <input class="prop-input" id="p-form-options-default" type="text" value="${escapeHtml(state.formDropdownOptions)}" style="width:200px;" />
-            </span>
-          ` : ''}
-          <span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;display:none;"></span>
-          <span style="color:var(--text-muted);margin-left:auto;">Click or drag on a page to place a ${fKind} field</span>
-        `;
-      }
+        </div>
+      ` : '<span id="p-form-error" style="color:var(--danger);font-weight:600;font-size:12px;display:none;"></span>';
+
+      html = `${pickerRow}${selectedRow}`;
     } else if (state.tool === 'redact' || sel?.type === 'redact') {
       const rCol = sel?.type === 'redact' ? sel.fill : state.redactColor;
       html = `
