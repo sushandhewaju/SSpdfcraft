@@ -280,3 +280,67 @@ test('editor floating toolbar, duplicate, copy/paste, rotate, nudge, alignment g
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('narrow windows (390x844 and 820x1100): auto Fit Width, collapsed sidebar behind toggle, wrapped toolbars, no horizontal overflow, page visible', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-ed-narrow-'));
+  const inputPdf = path.join(tmpDir, 'narrow.pdf');
+
+  try {
+    await createMultiPagePdf(inputPdf, 2);
+
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 820, height: 1100 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+      await page.locator('[data-tool-id="edit"]').click();
+      await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+
+      const page1 = page.locator('.editor-page-wrap[data-page="1"]');
+      await expect(page1).toHaveAttribute('data-rendered', 'true', { timeout: 15_000 });
+      await expect(page1).toBeVisible();
+
+      // Fit Width must be auto-applied below 900px
+      await expect(page.locator('#ed-fit-width')).toHaveClass(/active/);
+
+      // Sidebar must be collapsed by default behind the Pages toggle
+      const sidebar = page.locator('#ed-sidebar');
+      const toggleBtn = page.locator('#ed-sidebar-toggle');
+      await expect(toggleBtn).toBeVisible();
+      await expect(sidebar).toBeHidden();
+
+      // Toggling Pages button opens and closes the sidebar overlay
+      await toggleBtn.click();
+      await expect(sidebar).toBeVisible();
+      await toggleBtn.click();
+      await expect(sidebar).toBeHidden();
+
+      // Zero horizontal overflow on document AND editor stage, and page 1 fits inside viewport
+      const metrics = await page.evaluate(() => {
+        const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
+        const stage = document.getElementById('ed-stage');
+        const stageOverflow = stage ? stage.scrollWidth - stage.clientWidth : 0;
+        const wrap = document.querySelector('.editor-page-wrap[data-page="1"]');
+        const r = wrap ? wrap.getBoundingClientRect() : null;
+        return {
+          docOverflow,
+          stageOverflow,
+          pageRect: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null,
+          innerW: window.innerWidth,
+          innerH: window.innerHeight,
+        };
+      });
+
+      expect(metrics.docOverflow, `${vp.width}x${vp.height} document horizontal overflow`).toBeLessThanOrEqual(1);
+      expect(metrics.stageOverflow, `${vp.width}x${vp.height} stage horizontal overflow`).toBeLessThanOrEqual(1);
+      expect(metrics.pageRect).not.toBeNull();
+      expect(metrics.pageRect.width).toBeGreaterThan(100);
+      expect(metrics.pageRect.right).toBeLessThanOrEqual(vp.width + 1);
+      expect(metrics.pageRect.top).toBeLessThan(vp.height);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

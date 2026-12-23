@@ -231,6 +231,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       <div class="editor-toolbar">
         <div class="editor-tool-group">
           <button class="btn btn-secondary btn-sm" id="ed-exit-btn" title="Back to All Tools">${ICONS.back} Tools</button>
+          <button class="btn btn-secondary btn-sm ed-sidebar-toggle" id="ed-sidebar-toggle" title="Toggle Page Thumbnails" aria-expanded="false">Pages</button>
           <span class="editor-filename" title="${escapeHtml(filename)}">${escapeHtml(filename)}</span>
           <span class="editor-divider"></span>
 
@@ -1412,7 +1413,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   }
 
   function setZoomScale(nextScale, { fitMode = null, anchorClientX = null, anchorClientY = null, debounceRender = false } = {}) {
-    const clamped = Math.max(0.4, Math.min(3.0, +Number(nextScale).toFixed(3)));
+    const clamped = Math.max(0.25, Math.min(3.0, +Number(nextScale).toFixed(3)));
     const prevScale = state.scale;
     state.fitMode = fitMode;
 
@@ -2605,14 +2606,15 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     { passive: false }
   );
 
-  // Keep Fit-to-Width responsive when viewport resizes
+  // Keep Fit-to-Width responsive when viewport resizes (and auto-enable below 900px)
   if (typeof ResizeObserver !== 'undefined') {
     let resizeTimer = null;
     stageResizeObserver = new ResizeObserver(() => {
-      if (state.fitMode !== 'width') return;
+      const isNarrow = window.innerWidth < 900;
+      if (state.fitMode !== 'width' && !isNarrow) return;
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        if (state.fitMode === 'width') applyFitToWidth();
+        if (state.fitMode === 'width' || window.innerWidth < 900) applyFitToWidth();
       }, 80);
     });
     stageResizeObserver.observe(stage);
@@ -3151,8 +3153,25 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
   }
   window.addEventListener('keydown', onKeyDown);
 
+  const sidebarToggleBtn = root.querySelector('#ed-sidebar-toggle');
+  if (sidebarToggleBtn) {
+    sidebarToggleBtn.addEventListener('click', () => {
+      const isOpen = sidebar.classList.toggle('open');
+      sidebarToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    });
+    sidebar.addEventListener('click', (e) => {
+      if (window.innerWidth < 900 && e.target.closest('.editor-side-thumb')) {
+        sidebar.classList.remove('open');
+        sidebarToggleBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
   updateToolButtons();
   await initStagePages();
+  if (window.innerWidth < 900) {
+    applyFitToWidth();
+  }
   try {
     const extracted = await extractExistingLinks(pdfLibDoc, pdfJsDoc);
     initialLinkIndicesByPage = extracted.initialLinkIndicesByPage;
