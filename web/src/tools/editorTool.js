@@ -328,6 +328,7 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     thumbObserver?.disconnect();
     stageResizeObserver?.disconnect();
     window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('resize', onWindowResize);
   }
 
   // Render Form Fields panel if AcroForm exists
@@ -518,28 +519,48 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     if (!formPopover || formPopover.classList.contains('hidden')) return;
     const sel = getSelectedObject();
     if (!sel || sel.type !== 'form') return;
-    if (!editorBody) return;
+    const el = getSelectedElement(sel);
+    if (!el || !editorBody || !stage) return;
 
     const bodyRect = editorBody.getBoundingClientRect();
-    if (bodyRect.width === 0) return;
+    const stageRect = stage.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (bodyRect.width === 0 || elRect.width === 0) return;
 
-    const formPanelEl = root.querySelector('#ed-form-panel');
-    const rightOffset = (formPanelEl ? formPanelEl.offsetWidth : 0) + 12;
-    const popH = formPopover.offsetHeight || 220;
     const pad = 10;
+    const gap = 12;
+    const popW = formPopover.offsetWidth || 264;
+    const popH = formPopover.offsetHeight || 220;
 
-    let top = pad;
-    const el = getSelectedElement(sel);
-    if (el) {
-      const elRect = el.getBoundingClientRect();
-      if (elRect.width > 0) {
-        top = elRect.top - bodyRect.top;
-      }
+    const minX = stageRect.left - bodyRect.left + pad;
+    const maxX = stageRect.right - bodyRect.left - pad;
+    const minY = stageRect.top - bodyRect.top + pad;
+    const maxY = stageRect.bottom - bodyRect.top - pad;
+
+    const elLeft = elRect.left - bodyRect.left;
+    const elRight = elRect.right - bodyRect.left;
+    const elTop = elRect.top - bodyRect.top;
+    const elBottom = elRect.bottom - bodyRect.top;
+
+    let left;
+    let top;
+
+    if (elRight + gap + popW <= maxX) {
+      // Place to the right of the selected field
+      left = elRight + gap;
+      top = Math.max(minY, Math.min(Math.max(minY, maxY - popH), elTop));
+    } else if (elLeft - gap - popW >= minX) {
+      // Otherwise place to the left of the selected field
+      left = elLeft - gap - popW;
+      top = Math.max(minY, Math.min(Math.max(minY, maxY - popH), elTop));
+    } else {
+      // Otherwise place below the selected field (never sliding up over the field)
+      left = Math.max(minX, Math.min(Math.max(minX, maxX - popW), elLeft));
+      top = elBottom + gap;
     }
-    top = Math.max(pad, Math.min(Math.max(pad, bodyRect.height - popH - pad), top));
 
-    formPopover.style.left = 'auto';
-    formPopover.style.right = `${rightOffset}px`;
+    formPopover.style.right = 'auto';
+    formPopover.style.left = `${Math.round(left)}px`;
     formPopover.style.top = `${Math.round(top)}px`;
   }
 
@@ -1500,6 +1521,8 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
     stage.scrollLeft = Math.max(0, contentX * ratio - relX);
     stage.scrollTop = Math.max(0, contentY * ratio - relY);
+    positionFormPopover();
+    requestAnimationFrame(() => positionFormPopover());
 
     if (zoomRenderTimer) {
       clearTimeout(zoomRenderTimer);
@@ -1635,6 +1658,12 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     }
 
     updateCursors();
+
+    stage.addEventListener('pointerdown', (e) => {
+      if (state.tool === 'select' && e.target === stage) {
+        selectObjectInPlace(null);
+      }
+    });
 
     // Keep active page indicator & paste target synced with the page centered in the stage viewport
     let scrollRaf = null;
@@ -2587,8 +2616,11 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
 
   root.querySelectorAll('[data-ed-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const prevTool = state.tool;
       state.tool = btn.dataset.edTool;
       if (state.tool === 'link' || state.tool === 'form') {
+        selectObjectInPlace(null);
+      } else if (prevTool !== state.tool && getSelectedObject()?.type === 'form') {
         selectObjectInPlace(null);
       }
       updateToolButtons();
@@ -2666,15 +2698,22 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     { passive: false }
   );
 
-  // Keep Fit-to-Width responsive when viewport resizes (and auto-enable below 900px)
+  // Keep Fit-to-Width and #ed-form-popover responsive when viewport resizes
+  function onWindowResize() {
+    positionFormPopover();
+  }
+  window.addEventListener('resize', onWindowResize);
+
   if (typeof ResizeObserver !== 'undefined') {
     let resizeTimer = null;
     stageResizeObserver = new ResizeObserver(() => {
+      positionFormPopover();
       const isNarrow = window.innerWidth < 900;
       if (state.fitMode !== 'width' && !isNarrow) return;
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         if (state.fitMode === 'width' || window.innerWidth < 900) applyFitToWidth();
+        positionFormPopover();
       }, 80);
     });
     stageResizeObserver.observe(stage);
@@ -3173,6 +3212,18 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     if (e.key === 'Escape' && findState.open && !isTyping) {
       e.preventDefault();
       closeFindBar();
+      return;
+    }
+
+    if (
+      e.key === 'Escape' &&
+      formPopover &&
+      !formPopover.classList.contains('hidden') &&
+      (!isTyping || formPopover.contains(activeEl))
+    ) {
+      e.preventDefault();
+      if (formPopover.contains(activeEl)) activeEl.blur();
+      selectObjectInPlace(null);
       return;
     }
 

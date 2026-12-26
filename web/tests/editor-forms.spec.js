@@ -106,6 +106,7 @@ test('Form builder creates Text (Nepali), Checkbox, Radio group, and Dropdown (N
     await page.mouse.click(p1Box.x + 65, p1Box.y + 300);
     await page.locator('#p-form-radio-val').fill('Express');
     await page.locator('#p-form-checked').check();
+    await page.keyboard.press('Escape');
 
     await page.mouse.click(p1Box.x + 140, p1Box.y + 300);
     await page.locator('#p-form-radio-val').fill('Standard');
@@ -454,6 +455,7 @@ test('Form tool keeps field-type picker visible, places text, checkbox, two radi
     await canvas.click({ position: { x: 60, y: 230 } });
     await page.locator('#p-form-radio-val').fill('Email');
     await page.locator('#p-form-checked').check();
+    await page.keyboard.press('Escape');
 
     await canvas.click({ position: { x: 160, y: 230 } });
     await page.locator('#p-form-radio-val').fill('Phone');
@@ -565,6 +567,115 @@ test('Form tool keeps properties bar fixed height so page canvas top does not mo
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Form popover (#ed-form-popover) never covers right-edge field, repositions on zoom/scroll/resize, and closes on Esc, tool switch, and empty-page click', async ({ page }) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-forms-popover-'));
+  const inputPdf = path.join(tmpDir, 'two-pages.pdf');
+
+  try {
+    const doc = await PDFDocument.create();
+    doc.addPage([595, 842]);
+    doc.addPage([595, 842]);
+    await fs.writeFile(inputPdf, await doc.save());
+
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.goto('/');
+    await page.locator('[data-tool-id="edit"]').click();
+    await page.locator('#ed-drop-card input[type="file"]').setInputFiles(inputPdf);
+
+    const canvas = page.locator('.editor-page-wrap[data-page="1"] .editor-overlay-canvas');
+    await expect(canvas).toBeVisible({ timeout: 15_000 });
+    const cBox = await canvas.boundingBox();
+    expect(cBox).not.toBeNull();
+
+    const popover = page.locator('#ed-form-popover');
+    const assertNoOverlap = (a, b, label) => {
+      const separated =
+        a.x + a.width <= b.x + 1 ||
+        b.x + b.width <= a.x + 1 ||
+        a.y + a.height <= b.y + 1 ||
+        b.y + b.height <= a.y + 1;
+      expect(separated, `${label}: popover ${JSON.stringify(a)} overlaps field ${JSON.stringify(b)}`).toBe(true);
+    };
+
+    // Place a Text field right against the page's right edge (no room on the right -> must flip to the left)
+    await page.locator('[data-ed-tool="form"]').click();
+    await page.locator('#p-form-kind').selectOption('text');
+    await page.mouse.move(cBox.x + cBox.width - 170, cBox.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(cBox.x + cBox.width - 12, cBox.y + 174, { steps: 4 });
+    await page.mouse.up();
+
+    const fieldEl = page.locator('[data-obj-type="form"][data-field-kind="text"]').first();
+    await expect(popover).toBeVisible();
+
+    const fieldBox1 = await fieldEl.boundingBox();
+    const popBox1 = await popover.boundingBox();
+    assertNoOverlap(popBox1, fieldBox1, 'right-edge initial');
+    // Must flip to the left of the right-edge field
+    expect(popBox1.x + popBox1.width).toBeLessThanOrEqual(fieldBox1.x + 1);
+
+    // Zoom in twice and verify popover repositions beside the zoomed field without overlapping
+    await page.locator('#ed-zoom-in').click();
+    await page.locator('#ed-zoom-in').click();
+    await page.waitForTimeout(150);
+    const fieldBoxZoom = await fieldEl.boundingBox();
+    const popBoxZoom = await popover.boundingBox();
+    assertNoOverlap(popBoxZoom, fieldBoxZoom, 'after zoom in');
+    expect(Math.abs(popBoxZoom.x - popBox1.x) + Math.abs(popBoxZoom.y - popBox1.y)).toBeGreaterThan(2);
+
+    // Scroll stage vertically and verify popover follows the scrolled field without overlapping
+    await page.evaluate(() => {
+      const st = document.getElementById('ed-stage');
+      st.scrollTop += 120;
+    });
+    await page.waitForTimeout(150);
+    const fieldBoxScroll = await fieldEl.boundingBox();
+    const popBoxScroll = await popover.boundingBox();
+    assertNoOverlap(popBoxScroll, fieldBoxScroll, 'after scroll');
+    expect(Math.abs(popBoxScroll.y - popBoxZoom.y)).toBeGreaterThan(20);
+
+    // Resize window narrow so neither right nor left fits -> must place below the field without overlapping
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.waitForTimeout(200);
+    const fieldBoxNarrow = await fieldEl.boundingBox();
+    const popBoxNarrow = await popover.boundingBox();
+    assertNoOverlap(popBoxNarrow, fieldBoxNarrow, 'after narrow resize');
+    expect(popBoxNarrow.y).toBeGreaterThanOrEqual(fieldBoxNarrow.y + fieldBoxNarrow.height - 1);
+
+    // Restore desktop size and test all close triggers
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForTimeout(150);
+
+    // 1. Close on Esc (even when focused inside an input in the popover)
+    await page.locator('#p-form-name').focus();
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
+
+    // 2. Re-select field, then switch to a different tool -> popover closes
+    await fieldEl.click();
+    await expect(popover).toBeVisible();
+    await page.locator('[data-ed-tool="text"]').click();
+    await expect(popover).toBeHidden();
+
+    // 3. Switch to Select, click field to reopen popover, then click empty page -> popover closes
+    await page.locator('[data-ed-tool="select"]').click();
+    await fieldEl.click();
+    await expect(popover).toBeVisible();
+    const wrapBox = await page.locator('.editor-page-wrap[data-page="1"]').boundingBox();
+    await page.mouse.click(wrapBox.x + 30, wrapBox.y + 30);
+    await expect(popover).toBeHidden();
+
+    // 4. Close via the "×" button still works
+    await fieldEl.click();
+    await expect(popover).toBeVisible();
+    await page.locator('#p-form-pop-close').click();
+    await expect(popover).toBeHidden();
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
