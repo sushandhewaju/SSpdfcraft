@@ -161,7 +161,7 @@ export const TOOLS = [
     id: 'nup',
     name: 'N-Up (Pages per Sheet)',
     short: 'N-Up',
-    desc: 'Arrange 2, 4, 6, 8, 9, or 16 pages onto a single sheet for handouts & booklets.',
+    desc: 'Arrange 2, 4, 6, 9, or 16 pages onto a single sheet for handouts & booklets.',
     category: 'modify',
     icon: 'nup',
     keywords: 'multiple pages sheet booklet handout grid',

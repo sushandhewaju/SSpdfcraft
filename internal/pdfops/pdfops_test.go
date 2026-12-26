@@ -204,3 +204,22 @@ func TestExtractImagesDimensions(t *testing.T) {
 		t.Fatalf("reopened extracted image invalid: cfg=%+v err=%v", cfg, err)
 	}
 }
+
+func TestNUpSupportedAndUnsupportedLayouts(t *testing.T) {
+	ctx := context.Background()
+	sample := minimalValidPDF()
+
+	for _, n := range []int{2, 4, 6, 9, 16} {
+		out, err := NUp(ctx, sample, n, true, 6)
+		if err != nil {
+			t.Fatalf("expected NUp(%d) to succeed, got error: %v", n, err)
+		}
+		if !bytes.HasPrefix(out, []byte("%PDF-")) {
+			t.Fatalf("expected valid PDF output for NUp(%d)", n)
+		}
+	}
+
+	if _, err := NUp(ctx, sample, 3, true, 6); err == nil {
+		t.Fatalf("expected NUp(3) to return an error")
+	}
+}

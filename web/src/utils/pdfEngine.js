@@ -75,11 +75,47 @@ export async function loadPdfJs(bytes, password = '') {
 }
 
 /**
- * Shared PDF loader: detects encryption without ignoreEncryption, prompts the user
- * for the password, decrypts via /api/decrypt, warns that output will be unlocked,
- * and returns { bytes, doc, wasEncrypted }.
+ * Renders a consistent inline error banner so errors stay visible across every tool.
+ */
+export function errorBannerHtml(message) {
+  if (typeof message !== 'string' || !message) return '';
+  return `<div class="workspace-card" id="sp-error-banner" role="alert" style="margin-bottom:14px;border-color:var(--danger);background:var(--danger-soft);color:var(--danger);font-weight:600;">${escapeHtml(message)}</div>`;
+}
+
+/**
+ * Performs fast upfront checks on raw PDF bytes before invoking pdf-lib or backend APIs.
+ * Throws a clear, human-readable error for empty (0-byte) or non-PDF files.
+ */
+export function validatePdfBytesBasic(bytes, filename = 'document.pdf') {
+  if (!bytes || bytes.length === 0) {
+    throw new Error(`"${filename}" is empty (0 bytes) and cannot be opened as a PDF.`);
+  }
+  const scanLen = Math.min(bytes.length, 1024);
+  let headerFound = false;
+  for (let i = 0; i <= scanLen - 5; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      headerFound = true;
+      break;
+    }
+  }
+  if (!headerFound) {
+    throw new Error(`"${filename}" is not a valid PDF file (missing %PDF- header).`);
+  }
+}
+
+/**
+ * Shared PDF loader: validates basic PDF structure, detects encryption without
+ * ignoreEncryption, prompts the user for the password, decrypts via /api/decrypt,
+ * warns that output will be unlocked, and returns { bytes, doc, wasEncrypted }.
  */
 export async function preparePdfBytes(bytes, filename = 'document.pdf') {
+  validatePdfBytesBasic(bytes, filename);
   try {
     const doc = await PDFDocument.load(bytes);
     return { bytes, doc, wasEncrypted: false };
@@ -88,7 +124,7 @@ export async function preparePdfBytes(bytes, filename = 'document.pdf') {
       err?.name === 'EncryptedPDFError' ||
       /encrypt/i.test(err?.message || '');
     if (!isEncrypted) {
-      throw err;
+      throw new Error(`"${filename}" appears to be corrupted or truncated and could not be read as a valid PDF.`);
     }
     const decryptedBytes = await promptAndDecryptPdf(bytes, filename);
     const doc = await PDFDocument.load(decryptedBytes);
@@ -107,15 +143,15 @@ function promptAndDecryptPdf(bytes, filename) {
 
     modalRoot.innerHTML = `
       <div class="modal-backdrop" id="pdf-pw-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
+        <div class="modal-card" id="pdf-pw-modal" role="dialog" aria-modal="true" style="padding:18px 20px;">
+          <div class="modal-header" style="margin-bottom:10px;">
             <h3>Password-Protected PDF</h3>
             <button type="button" class="icon-btn" id="pdf-pw-close" aria-label="Close">&times;</button>
           </div>
-          <p style="margin:0 0 10px;color:var(--text-secondary);">
+          <p style="margin:0 0 8px;color:var(--text-secondary);font-size:13.5px;">
             <strong>${escapeHtml(filename)}</strong> is encrypted. Enter its password to unlock and continue.
           </p>
-          <p id="pdf-pw-unlocked-warning" style="margin:0 0 14px;padding:10px 12px;border-radius:var(--radius-sm);background:var(--cat-modify-bg);color:var(--cat-modify);font-size:12.5px;font-weight:600;">
+          <p id="pdf-pw-unlocked-warning" style="margin:0 0 10px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--cat-modify-bg);color:var(--cat-modify);font-size:12px;font-weight:600;">
             Warning: the saved output PDF will be unlocked (password protection will not be preserved).
           </p>
           <form id="pdf-pw-form">
@@ -123,8 +159,8 @@ function promptAndDecryptPdf(bytes, filename) {
               <label for="pdf-pw-input">PDF Password (leave blank if only permissions-restricted)</label>
               <input class="form-input" id="pdf-pw-input" type="password" placeholder="Enter PDF password" autocomplete="off" />
             </div>
-            <p id="pdf-pw-error" class="hidden" style="margin:10px 0 0;color:var(--danger);font-size:12.5px;font-weight:600;"></p>
-            <div class="action-bar" style="margin-top:16px;padding-top:14px;">
+            <p id="pdf-pw-error" role="alert" class="hidden" style="margin:8px 0 0;padding:7px 10px;border-radius:var(--radius-sm);background:var(--danger-soft);color:var(--danger);font-size:12.5px;font-weight:600;"></p>
+            <div class="action-bar" style="margin-top:12px;padding-top:10px;">
               <button type="button" class="btn btn-secondary" id="pdf-pw-cancel">Cancel</button>
               <button type="submit" class="btn btn-primary" id="pdf-pw-submit">Unlock &amp; Continue</button>
             </div>
@@ -172,7 +208,7 @@ function promptAndDecryptPdf(bytes, filename) {
         const resp = await fetch('/api/decrypt', { method: 'POST', body: fd });
         if (!resp.ok) {
           const data = await resp.json().catch(() => ({}));
-          throw new Error(data.error || `Could not unlock PDF (HTTP ${resp.status})`);
+          throw new Error(data.error || `Incorrect password or could not unlock PDF (HTTP ${resp.status}).`);
         }
         const decryptedBytes = new Uint8Array(await resp.arrayBuffer());
         // Verify decrypted bytes are readable by pdf-lib without ignoreEncryption
@@ -180,7 +216,7 @@ function promptAndDecryptPdf(bytes, filename) {
         cleanup();
         resolve(decryptedBytes);
       } catch (err) {
-        errEl.textContent = err.message || 'Incorrect password or failed to decrypt PDF.';
+        errEl.textContent = err.message || 'Incorrect password. Please try again.';
         errEl.classList.remove('hidden');
         submitBtn.disabled = false;
         submitBtn.textContent = 'Unlock & Continue';

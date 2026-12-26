@@ -17,6 +17,7 @@ import {
   escapeHtml,
   confirmLargeFileIfNeeded,
   yieldToUi,
+  errorBannerHtml,
 } from '../utils/pdfEngine.js';
 import { remapInternalLinksAfterPageCopy } from './editorLinks.js';
 import { deduplicateFormFieldsAfterPageCopy } from './editorForms.js';
@@ -54,6 +55,7 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
   let nextId = 1;
 
   body.innerHTML = `
+    <div id="merge-error"></div>
     <div class="workspace-card">
       <div id="merge-drop-area"></div>
       <div id="merge-list" class="file-list"></div>
@@ -73,6 +75,7 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
     </div>
   `;
 
+  const errSlot = body.querySelector('#merge-error');
   const dropArea = body.querySelector('#merge-drop-area');
   const listEl = body.querySelector('#merge-list');
   const optEl = body.querySelector('#merge-options');
@@ -81,9 +84,12 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
   const addPdfBytes = async (name, bytes) => {
     try {
       const prepared = await preparePdfBytes(bytes, name);
+      errSlot.innerHTML = '';
       files.push({ id: nextId++, name, bytes: prepared.bytes, pageCount: prepared.doc.getPageCount() });
     } catch (err) {
-      showToast(`Skipped ${name}: ${err.message}`, 'error');
+      const msg = err?.message || `Could not open "${name}".`;
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast(`Skipped ${name}: ${msg}`, 'error');
     }
   };
 
@@ -264,8 +270,9 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
       }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
-      showToast('Could not read PDF: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not read "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
       return;
     }
 
@@ -274,19 +281,27 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
     const items = [];
     const loadCard = body.querySelector('#org-loading-card');
     const thumbProg = createProgressUI(loadCard, `Rendering thumbnails (0/${pdfJsDoc.numPages})…`);
-    for (let p = 1; p <= pdfJsDoc.numPages; p++) {
-      if (thumbProg.isCancelled()) {
-        thumbProg.remove();
-        showToast('Cancelled loading pages.', 'info');
-        showDrop();
-        return;
+    try {
+      for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+        if (thumbProg.isCancelled()) {
+          thumbProg.remove();
+          showToast('Cancelled loading pages.', 'info');
+          showDrop();
+          return;
+        }
+        thumbProg.update((p / pdfJsDoc.numPages) * 100, `Rendering thumbnail ${p} of ${pdfJsDoc.numPages}…`);
+        const thumb = await renderThumbnailCanvas(pdfJsDoc, p, 150);
+        items.push({ uid: uid++, origPage: p, rotation: 0, deleted: false, thumb });
+        await yieldToUi();
       }
-      thumbProg.update((p / pdfJsDoc.numPages) * 100, `Rendering thumbnail ${p} of ${pdfJsDoc.numPages}…`);
-      const thumb = await renderThumbnailCanvas(pdfJsDoc, p, 150);
-      items.push({ uid: uid++, origPage: p, rotation: 0, deleted: false, thumb });
-      await yieldToUi();
+      thumbProg.remove();
+    } catch (err) {
+      thumbProg.remove();
+      const msg = err?.message || `Could not render "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
+      return;
     }
-    thumbProg.remove();
 
     body.innerHTML = `
       <div class="workspace-card">
@@ -401,7 +416,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
       items.forEach((i) => { i.deleted = false; });
       renderGrid();
     });
-    body.querySelector('#org-new-file').addEventListener('click', showDrop);
+    body.querySelector('#org-new-file').addEventListener('click', () => showDrop());
 
     body.querySelector('#org-save-btn').addEventListener('click', async () => {
       const kept = items.filter((i) => !i.deleted);
@@ -468,8 +483,8 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
     });
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="org-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="org-drop"></div>`;
     body.querySelector('#org-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Organize, Reorder, or Delete Pages',
@@ -508,8 +523,9 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
       }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
-      showToast('Could not open PDF: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
       return;
     }
     const total = pdfJsDoc.numPages;
@@ -742,9 +758,9 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
     if (activeThumbProg === thumbProg) activeThumbProg = null;
   };
 
-  const showDrop = () => {
+  const showDrop = (errorMessage = '') => {
     if (activeThumbProg) activeThumbProg.cancel();
-    body.innerHTML = `<div class="workspace-card" id="sp-drop"></div>`;
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="sp-drop"></div>`;
     body.querySelector('#sp-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Split',
@@ -765,9 +781,9 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
   const body = renderWorkspaceShell(root, tool, onBack);
   let activeThumbProg = null;
 
-  const showDrop = () => {
+  const showDrop = (errorMessage = '') => {
     if (activeThumbProg) activeThumbProg.cancel();
-    body.innerHTML = `<div class="workspace-card" id="ex-drop"></div>`;
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="ex-drop"></div>`;
     body.querySelector('#ex-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Extract Specific Pages',
@@ -795,8 +811,9 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
       }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
-      showToast('Could not open PDF: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
       return;
     }
     const total = pdfJsDoc.numPages;
@@ -998,6 +1015,7 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
   let fileB = null;
 
   body.innerHTML = `
+    <div id="mix-error"></div>
     <div class="workspace-card">
       <div class="form-grid">
         <div>
@@ -1031,6 +1049,7 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
     </div>
   `;
 
+  const errSlot = body.querySelector('#mix-error');
   const infoA = body.querySelector('#mix-info-a');
   const infoB = body.querySelector('#mix-info-b');
   const outEl = body.querySelector('#mix-output');
@@ -1044,8 +1063,17 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       subtitle: 'Front side scan',
       buttonText: 'Pick PDF A',
       onFiles: async ([f]) => {
-        fileA = { name: f.name, bytes: await fileToUint8Array(f) };
-        infoA.textContent = `Loaded: ${fileA.name} (${formatBytes(fileA.bytes.length)})`;
+        try {
+          const raw = await fileToUint8Array(f);
+          const prep = await preparePdfBytes(raw, f.name);
+          errSlot.innerHTML = '';
+          fileA = { name: f.name, bytes: prep.bytes };
+          infoA.textContent = `Loaded: ${fileA.name} (${prep.doc.getPageCount()} pages · ${formatBytes(fileA.bytes.length)})`;
+        } catch (err) {
+          const msg = err?.message || `Could not open "${f.name}".`;
+          errSlot.innerHTML = errorBannerHtml(msg);
+          showToast(msg, 'error');
+        }
       },
     })
   );
@@ -1057,17 +1085,29 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       subtitle: 'Back side scan',
       buttonText: 'Pick PDF B',
       onFiles: async ([f]) => {
-        fileB = { name: f.name, bytes: await fileToUint8Array(f) };
-        infoB.textContent = `Loaded: ${fileB.name} (${formatBytes(fileB.bytes.length)})`;
+        try {
+          const raw = await fileToUint8Array(f);
+          const prep = await preparePdfBytes(raw, f.name);
+          errSlot.innerHTML = '';
+          fileB = { name: f.name, bytes: prep.bytes };
+          infoB.textContent = `Loaded: ${fileB.name} (${prep.doc.getPageCount()} pages · ${formatBytes(fileB.bytes.length)})`;
+        } catch (err) {
+          const msg = err?.message || `Could not open "${f.name}".`;
+          errSlot.innerHTML = errorBannerHtml(msg);
+          showToast(msg, 'error');
+        }
       },
     })
   );
 
   body.querySelector('#mix-run').addEventListener('click', async () => {
     if (!fileA || !fileB) {
-      showToast('Please select both Document A and Document B', 'error');
+      const msg = 'Please select both Document A and Document B';
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast(msg, 'error');
       return;
     }
+    errSlot.innerHTML = '';
     let prog = null;
     try {
       const prepA = await preparePdfBytes(fileA.bytes, fileA.name);
@@ -1131,7 +1171,9 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       });
     } catch (err) {
       if (prog) prog.remove();
-      showToast('Mix failed: ' + err.message, 'error');
+      const msg = err?.message || 'Mix failed.';
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast('Mix failed: ' + msg, 'error');
     }
   });
 }

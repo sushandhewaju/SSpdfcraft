@@ -100,7 +100,10 @@ func Decrypt(ctx context.Context, data []byte, password string) ([]byte, error) 
 	conf.UserPW = password
 	conf.OwnerPW = password
 	if err := api.Decrypt(ctx, bytes.NewReader(data), &out, conf); err != nil {
-		return nil, fmt.Errorf("decrypt pdf: %w", err)
+		if isEncryptionError(err) {
+			return nil, errors.New("Incorrect password. Please check the password and try again.")
+		}
+		return nil, fmt.Errorf("Could not decrypt PDF: %w", err)
 	}
 	return out.Bytes(), nil
 }
@@ -327,6 +330,9 @@ func Inspect(ctx context.Context, data []byte, filename string, password string)
 		res.ValidationError = err.Error()
 		if isEncryptionError(err) {
 			res.Encrypted = true
+			if password != "" {
+				res.ValidationError = "Incorrect password. Please check the password and try again."
+			}
 		}
 	} else {
 		res.Valid = true
@@ -336,6 +342,9 @@ func Inspect(ctx context.Context, data []byte, filename string, password string)
 	if err != nil {
 		if isEncryptionError(err) {
 			res.Encrypted = true
+			if password != "" {
+				res.ValidationError = "Incorrect password. Please check the password and try again."
+			}
 			return res, nil
 		}
 		return res, fmt.Errorf("inspect pdf: %w", err)

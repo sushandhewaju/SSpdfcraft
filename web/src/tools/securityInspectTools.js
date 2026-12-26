@@ -1,6 +1,8 @@
 import {
   loadPdfJs,
   preparePdfBytes,
+  validatePdfBytesBasic,
+  errorBannerHtml,
   createDropzone,
   renderWorkspaceShell,
   renderResultBanner,
@@ -10,6 +12,7 @@ import {
   stripPdfExt,
   createProgressUI,
   escapeHtml,
+  PDFDocument,
 } from '../utils/pdfEngine.js';
 import { extractPageLines } from './convertTools.js';
 
@@ -25,8 +28,9 @@ export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }
       const prepared = await preparePdfBytes(rawBytes, filename);
       bytes = prepared.bytes;
     } catch (err) {
-      showToast('Could not open PDF: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
       return;
     }
     body.innerHTML = `
@@ -55,7 +59,7 @@ export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }
       </div>
     `;
     const outEl = body.querySelector('#pr-output');
-    body.querySelector('#pr-new').addEventListener('click', showDrop);
+    body.querySelector('#pr-new').addEventListener('click', () => showDrop());
 
     body.querySelector('#pr-run').addEventListener('click', async () => {
       const upw = body.querySelector('#pr-upw').value;
@@ -100,8 +104,8 @@ export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }
     });
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="pr-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="pr-drop"></div>`;
     body.querySelector('#pr-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Password Protect (AES-256)',
@@ -121,36 +125,63 @@ export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }
 export function mountUnlockTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = (filename, bytes) => {
+  const loadFile = async (filename, bytes) => {
+    try {
+      validatePdfBytesBasic(bytes, filename);
+      try {
+        await PDFDocument.load(bytes);
+      } catch (err) {
+        const isEncrypted =
+          err?.name === 'EncryptedPDFError' ||
+          /encrypt/i.test(err?.message || '');
+        if (!isEncrypted) {
+          throw new Error(`"${filename}" appears to be corrupted or truncated and could not be read as a valid PDF.`);
+        }
+      }
+    } catch (err) {
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
+      return;
+    }
+
     body.innerHTML = `
       <div class="workspace-card">
         <strong>${escapeHtml(filename)} (${formatBytes(bytes.length)})</strong>
-        <div class="form-grid">
-          <div class="form-field">
-            <label>PDF Password (leave empty if only restricted without an open password)</label>
-            <input class="form-input" id="ul-pw" type="password" placeholder="Enter PDF password" />
+        <form id="ul-form">
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="ul-pw">PDF Password (leave empty if only restricted without an open password)</label>
+              <input class="form-input" id="ul-pw" type="password" placeholder="Enter PDF password" autocomplete="off" />
+            </div>
           </div>
-        </div>
-        <div class="action-bar">
-          <button class="btn btn-secondary" id="ul-new">Choose Different PDF</button>
-          <button class="btn btn-primary btn-lg" id="ul-run">Unlock PDF</button>
-        </div>
+          <p id="ul-error" role="alert" class="hidden" style="margin:8px 0 0;padding:8px 10px;border-radius:var(--radius-sm);background:var(--danger-soft);color:var(--danger);font-size:12.5px;font-weight:600;"></p>
+          <div class="action-bar">
+            <button type="button" class="btn btn-secondary" id="ul-new">Choose Different PDF</button>
+            <button type="submit" class="btn btn-primary btn-lg" id="ul-run">Unlock PDF</button>
+          </div>
+        </form>
         <div id="ul-output"></div>
       </div>
     `;
     const outEl = body.querySelector('#ul-output');
-    body.querySelector('#ul-new').addEventListener('click', showDrop);
+    const errEl = body.querySelector('#ul-error');
+    const pwInput = body.querySelector('#ul-pw');
+    body.querySelector('#ul-new').addEventListener('click', () => showDrop());
 
-    body.querySelector('#ul-run').addEventListener('click', async () => {
+    body.querySelector('#ul-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.classList.add('hidden');
+      errEl.textContent = '';
       const prog = createProgressUI(outEl, 'Decrypting PDF…');
       try {
         const fd = new FormData();
         fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
-        fd.append('password', body.querySelector('#ul-pw').value);
+        fd.append('password', pwInput.value);
         const resp = await fetch('/api/decrypt', { method: 'POST', body: fd, signal: prog.signal });
         if (!resp.ok) {
-          const e = await resp.json().catch(() => ({}));
-          throw new Error(e.error || `HTTP ${resp.status}`);
+          const eData = await resp.json().catch(() => ({}));
+          throw new Error(eData.error || `Incorrect password or could not unlock PDF (HTTP ${resp.status}).`);
         }
         const outBytes = new Uint8Array(await resp.arrayBuffer());
         prog.remove();
@@ -167,14 +198,19 @@ export function mountUnlockTool(root, { tool, initialPdf, onBack, onChainTool })
         if (err?.name === 'AbortError' || prog.isCancelled()) {
           showToast('Unlock cancelled.', 'info');
         } else {
-          showToast(err.message, 'error');
+          const msg = err?.message || 'Incorrect password. Please try again.';
+          errEl.textContent = msg;
+          errEl.classList.remove('hidden');
+          showToast(msg, 'error');
+          pwInput.focus();
+          pwInput.select();
         }
       }
     });
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="ul-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="ul-drop"></div>`;
     body.querySelector('#ul-drop').appendChild(
       createDropzone({
         title: 'Drop a Password-Protected PDF to Unlock',
@@ -197,6 +233,7 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
   let docB = null;
 
   body.innerHTML = `
+    <div id="cmp-error"></div>
     <div class="workspace-card">
       <div class="form-grid" style="margin-top:0;">
         <div>
@@ -219,6 +256,7 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
     </div>
   `;
 
+  const errSlot = body.querySelector('#cmp-error');
   const lblA = body.querySelector('#cmp-label-a');
   const lblB = body.querySelector('#cmp-label-b');
   const stage = body.querySelector('#cmp-stage');
@@ -232,8 +270,17 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
       subtitle: 'Version A',
       buttonText: 'Pick PDF A',
       onFiles: async ([f]) => {
-        docA = { name: f.name, bytes: await fileToUint8Array(f) };
-        lblA.textContent = `Loaded: ${docA.name} (${formatBytes(docA.bytes.length)})`;
+        try {
+          const raw = await fileToUint8Array(f);
+          const prep = await preparePdfBytes(raw, f.name);
+          errSlot.innerHTML = '';
+          docA = { name: f.name, bytes: prep.bytes };
+          lblA.textContent = `Loaded: ${docA.name} (${prep.doc.getPageCount()} pages · ${formatBytes(docA.bytes.length)})`;
+        } catch (err) {
+          const msg = err?.message || `Could not open "${f.name}".`;
+          errSlot.innerHTML = errorBannerHtml(msg);
+          showToast(msg, 'error');
+        }
       },
     })
   );
@@ -244,17 +291,29 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
       subtitle: 'Version B',
       buttonText: 'Pick PDF B',
       onFiles: async ([f]) => {
-        docB = { name: f.name, bytes: await fileToUint8Array(f) };
-        lblB.textContent = `Loaded: ${docB.name} (${formatBytes(docB.bytes.length)})`;
+        try {
+          const raw = await fileToUint8Array(f);
+          const prep = await preparePdfBytes(raw, f.name);
+          errSlot.innerHTML = '';
+          docB = { name: f.name, bytes: prep.bytes };
+          lblB.textContent = `Loaded: ${docB.name} (${prep.doc.getPageCount()} pages · ${formatBytes(docB.bytes.length)})`;
+        } catch (err) {
+          const msg = err?.message || `Could not open "${f.name}".`;
+          errSlot.innerHTML = errorBannerHtml(msg);
+          showToast(msg, 'error');
+        }
       },
     })
   );
 
   body.querySelector('#cmp-start').addEventListener('click', async () => {
     if (!docA || !docB) {
-      showToast('Please select both Original PDF and Revised PDF', 'error');
+      const msg = 'Please select both Original PDF and Revised PDF';
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast(msg, 'error');
       return;
     }
+    errSlot.innerHTML = '';
     stage.innerHTML = `<p>Loading and comparing documents…</p>`;
     try {
       const prepA = await preparePdfBytes(docA.bytes, docA.name);
@@ -393,7 +452,10 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
 
       await renderComparePage(1);
     } catch (err) {
-      showToast('Compare failed: ' + err.message, 'error');
+      stage.innerHTML = '';
+      const msg = err?.message || 'Compare failed.';
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast('Compare failed: ' + msg, 'error');
     }
   });
 }
@@ -404,14 +466,26 @@ export function mountCompareTool(root, { tool, initialPdf, onBack }) {
 export function mountRepairInspectTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
-  const loadFile = async (filename, bytes) => {
+  const loadFile = async (filename, bytes, password = '') => {
+    try {
+      validatePdfBytesBasic(bytes, filename);
+    } catch (err) {
+      const msg = err?.message || `Could not inspect "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
+      return;
+    }
+
     body.innerHTML = `<div class="workspace-card"><p>Validating &amp; inspecting PDF structure…</p></div>`;
     try {
       const fd = new FormData();
       fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
+      if (password) fd.append('password', password);
       const resp = await fetch('/api/inspect', { method: 'POST', body: fd });
       const info = await resp.json();
       if (!resp.ok) throw new Error(info.error || `HTTP ${resp.status}`);
+
+      const needsPassword = info.encrypted && !info.valid;
 
       body.innerHTML = `
         <div class="workspace-card">
@@ -428,7 +502,19 @@ export function mountRepairInspectTool(root, { tool, initialPdf, onBack, onChain
             </div>
           </div>
 
-          ${info.validationError ? `<p style="color:var(--danger);font-size:13px;margin-top:10px;">Validation detail: ${escapeHtml(info.validationError)}</p>` : ''}
+          ${info.validationError ? `<p id="ri-validation-err" role="alert" style="color:var(--danger);font-size:13px;margin-top:10px;font-weight:600;">Validation detail: ${escapeHtml(info.validationError)}</p>` : ''}
+
+          ${needsPassword ? `
+            <form id="ri-pw-form" style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface-subtle);">
+              <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+                <div class="form-field" style="flex:1;min-width:200px;margin:0;">
+                  <label for="ri-pw-input">Encrypted PDF — enter password to inspect full details</label>
+                  <input class="form-input" id="ri-pw-input" type="password" placeholder="Enter PDF password" autocomplete="off" />
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm" id="ri-pw-submit">Inspect with Password</button>
+              </div>
+            </form>
+          ` : ''}
 
           <div class="info-grid">
             <div class="info-stat"><div class="info-stat-label">Pages</div><div class="info-stat-value">${info.pageCount}</div></div>
@@ -464,17 +550,23 @@ export function mountRepairInspectTool(root, { tool, initialPdf, onBack, onChain
       `;
 
       const outEl = body.querySelector('#ri-output');
-      body.querySelector('#ri-new').addEventListener('click', showDrop);
+      body.querySelector('#ri-new').addEventListener('click', () => showDrop());
+      body.querySelector('#ri-pw-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const pw = body.querySelector('#ri-pw-input').value;
+        loadFile(filename, bytes, pw);
+      });
 
       body.querySelector('#ri-repair').addEventListener('click', async () => {
+        outEl.innerHTML = '';
         const prog = createProgressUI(outEl, 'Rebuilding cross-reference table and sanitizing PDF…');
         try {
           const rfd = new FormData();
           rfd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
           const rresp = await fetch('/api/repair', { method: 'POST', body: rfd, signal: prog.signal });
           if (!rresp.ok) {
-            const e = await rresp.json().catch(() => ({}));
-            throw new Error(e.error || `HTTP ${rresp.status}`);
+            const eData = await rresp.json().catch(() => ({}));
+            throw new Error(eData.error || `HTTP ${rresp.status}`);
           }
           const outBytes = new Uint8Array(await rresp.arrayBuffer());
           prog.remove();
@@ -491,18 +583,21 @@ export function mountRepairInspectTool(root, { tool, initialPdf, onBack, onChain
           if (err?.name === 'AbortError' || prog.isCancelled()) {
             showToast('Repair cancelled.', 'info');
           } else {
-            showToast('Repair failed: ' + err.message, 'error');
+            const msg = err?.message || 'Repair failed.';
+            outEl.innerHTML = errorBannerHtml('Repair failed: ' + msg);
+            showToast('Repair failed: ' + msg, 'error');
           }
         }
       });
     } catch (err) {
-      showToast('Inspect failed: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not inspect "${filename}".`;
+      showToast('Inspect failed: ' + msg, 'error');
+      showDrop(msg);
     }
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="ri-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="ri-drop"></div>`;
     body.querySelector('#ri-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Inspect Structure, Fonts & Repair',

@@ -17,6 +17,7 @@ import {
   escapeHtml,
   confirmLargeFileIfNeeded,
   yieldToUi,
+  errorBannerHtml,
 } from '../utils/pdfEngine.js';
 import {
   getFontSet,
@@ -31,7 +32,7 @@ function singlePdfFlow(root, { tool, initialPdf, onBack }, onReady) {
   const body = renderWorkspaceShell(root, tool, onBack);
   const showDrop = (errorMessage = '') => {
     body.innerHTML = `
-      ${errorMessage ? `<div class="workspace-card" id="sp-error-banner" style="margin-bottom:14px;border-color:var(--danger);background:var(--danger-soft);color:var(--danger);font-weight:600;">${escapeHtml(errorMessage)}</div>` : ''}
+      ${errorBannerHtml(errorMessage)}
       <div class="workspace-card" id="sp-single-drop"></div>
     `;
     body.querySelector('#sp-single-drop').appendChild(
@@ -54,7 +55,7 @@ function singlePdfFlow(root, { tool, initialPdf, onBack }, onReady) {
         showDrop();
         return;
       }
-      await onReady(body, filename, prepared.bytes, () => showDrop(), prepared);
+      await onReady(body, filename, prepared.bytes, (msg = '') => showDrop(msg), prepared);
     } catch (err) {
       const msg = err?.message || `Could not open "${filename}".`;
       showToast(msg, 'error');

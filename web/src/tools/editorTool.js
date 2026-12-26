@@ -13,6 +13,7 @@ import {
   formatBytes,
   escapeHtml,
   confirmLargeFileIfNeeded,
+  errorBannerHtml,
 } from '../utils/pdfEngine.js';
 import { ICONS } from '../utils/icons.js';
 import {
@@ -110,7 +111,7 @@ function saveSignatureToStorage(dataUrl) {
   }
 }
 
-export function mountEditorTool(root, { mode = 'edit', initialPdf = null, onBack, onChainTool }) {
+export function mountEditorTool(root, { mode = 'edit', initialPdf = null, onBack, onChainTool, errorMessage = '' }) {
   root.classList.remove('editor-full');
 
   if (!initialPdf) {
@@ -128,6 +129,7 @@ export function mountEditorTool(root, { mode = 'edit', initialPdf = null, onBack
           </div>
         </div>
       </div>
+      ${errorBannerHtml(errorMessage)}
       <div class="workspace-card" id="ed-drop-card"></div>
     `;
     root.querySelector('#ed-back-home').addEventListener('click', onBack);
@@ -170,15 +172,14 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
       filename,
     });
     if (!ok) {
-      root.classList.remove('editor-full');
-      onBack();
+      mountEditorTool(root, { mode, initialPdf: null, onBack, onChainTool });
       return;
     }
     pdfJsDoc = await loadPdfJs(bytes);
   } catch (err) {
-    root.classList.remove('editor-full');
-    showToast('Failed to open PDF: ' + err.message, 'error');
-    onBack();
+    const msg = err?.message || `Failed to open "${filename}".`;
+    showToast(msg, 'error');
+    mountEditorTool(root, { mode, initialPdf: null, onBack, onChainTool, errorMessage: msg });
     return;
   }
 

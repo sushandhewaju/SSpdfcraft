@@ -637,7 +637,11 @@ test('Form popover (#ed-form-popover) never covers right-edge field, repositions
 
     // Resize window narrow so neither right nor left fits -> must place below the field without overlapping
     await page.setViewportSize({ width: 360, height: 800 });
-    await page.waitForTimeout(200);
+    await expect.poll(async () => {
+      const fb = await fieldEl.boundingBox();
+      const pb = await popover.boundingBox();
+      return Boolean(fb && pb && pb.y >= fb.y + fb.height - 1);
+    }, { timeout: 5000 }).toBe(true);
     const fieldBoxNarrow = await fieldEl.boundingBox();
     const popBoxNarrow = await popover.boundingBox();
     assertNoOverlap(popBoxNarrow, fieldBoxNarrow, 'after narrow resize');

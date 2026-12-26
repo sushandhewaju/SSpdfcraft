@@ -449,7 +449,7 @@ func (s *Server) handleDecrypt(w http.ResponseWriter, r *http.Request) {
 
 	out, err := pdfops.Decrypt(ctx, data, password)
 	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "Could not unlock PDF. Please verify the password: "+err.Error())
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 

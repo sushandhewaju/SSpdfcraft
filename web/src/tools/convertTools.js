@@ -16,6 +16,7 @@ import {
   escapeHtml,
   confirmLargeFileIfNeeded,
   yieldToUi,
+  errorBannerHtml,
 } from '../utils/pdfEngine.js';
 import {
   getFontSet,
@@ -33,6 +34,7 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
   let nextId = 1;
 
   body.innerHTML = `
+    <div id="i2p-error"></div>
     <div class="workspace-card">
       <div id="i2p-drop"></div>
       <div class="thumb-grid" id="i2p-grid"></div>
@@ -68,6 +70,7 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
     </div>
   `;
 
+  const errSlot = body.querySelector('#i2p-error');
   const grid = body.querySelector('#i2p-grid');
   const optsEl = body.querySelector('#i2p-opts');
   const outEl = body.querySelector('#i2p-output');
@@ -106,6 +109,14 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
     });
   };
 
+  const verifyImageDataUrl = (dataUrl) =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => (img.width > 0 && img.height > 0 ? resolve() : reject(new Error('Image has zero dimensions')));
+      img.onerror = () => reject(new Error('File is not a supported image'));
+      img.src = dataUrl;
+    });
+
   body.querySelector('#i2p-drop').appendChild(
     createDropzone({
       accept: 'image/png,image/jpeg,image/webp,image/gif,image/bmp',
@@ -114,13 +125,31 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
       subtitle: 'Add images — drag thumbnails to reorder pages',
       buttonText: 'Select Images',
       onFiles: async (files) => {
+        const errors = [];
         for (const f of files) {
-          const dataUrl = await new Promise((res) => {
-            const r = new FileReader();
-            r.onload = () => res(r.result);
-            r.readAsDataURL(f);
-          });
-          images.push({ id: nextId++, name: f.name, dataUrl, file: f });
+          if (!f.size) {
+            errors.push(`"${f.name}" is empty (0 bytes) and cannot be added.`);
+            continue;
+          }
+          try {
+            const dataUrl = await new Promise((res, rej) => {
+              const r = new FileReader();
+              r.onload = () => res(r.result);
+              r.onerror = () => rej(new Error('Could not read file'));
+              r.readAsDataURL(f);
+            });
+            await verifyImageDataUrl(dataUrl);
+            images.push({ id: nextId++, name: f.name, dataUrl, file: f });
+          } catch {
+            errors.push(`"${f.name}" is not a valid image file (JPG, PNG, WebP, GIF, or BMP).`);
+          }
+        }
+        if (errors.length) {
+          const msg = errors.join(' ');
+          errSlot.innerHTML = errorBannerHtml(msg);
+          showToast(msg, 'error');
+        } else {
+          errSlot.innerHTML = '';
         }
         renderGrid();
       },
@@ -247,6 +276,7 @@ function convertImageToPngBuffer(dataUrl) {
 export function mountHtmlToPdfTool(root, { tool, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
   body.innerHTML = `
+    <div id="h2p-error"></div>
     <div class="workspace-card">
       <div class="form-grid" style="margin-top:0;">
         <div class="form-field">
@@ -290,6 +320,7 @@ SSpdfcraft converts your Markdown, HTML, or plain text into a clean multi-page P
     </div>
   `;
 
+  const errSlot = body.querySelector('#h2p-error');
   const titleIn = body.querySelector('#h2p-title');
   const contentIn = body.querySelector('#h2p-content');
   const outEl = body.querySelector('#h2p-output');
@@ -297,6 +328,23 @@ SSpdfcraft converts your Markdown, HTML, or plain text into a clean multi-page P
   body.querySelector('#h2p-file').addEventListener('change', async (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    if (!f.size) {
+      const msg = `"${f.name}" is empty (0 bytes) and cannot be loaded.`;
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast(msg, 'error');
+      e.target.value = '';
+      return;
+    }
+    const bytes = await fileToUint8Array(f);
+    const hasBinaryPdf = bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
+    if (hasBinaryPdf || bytes.includes(0)) {
+      const msg = `"${f.name}" is a binary file. Upload a plain .txt, .md, or .html file instead.`;
+      errSlot.innerHTML = errorBannerHtml(msg);
+      showToast(msg, 'error');
+      e.target.value = '';
+      return;
+    }
+    errSlot.innerHTML = '';
     titleIn.value = f.name.replace(/\.[^.]+$/, '');
     contentIn.value = await f.text();
   });
@@ -431,8 +479,9 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
       }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
-      showToast('Could not open PDF: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
       return;
     }
     const total = pdfJsDoc.numPages;
@@ -473,7 +522,7 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
 
     const outEl = body.querySelector('#p2i-output');
     const gallery = body.querySelector('#p2i-gallery');
-    body.querySelector('#p2i-new').addEventListener('click', showDrop);
+    body.querySelector('#p2i-new').addEventListener('click', () => showDrop());
 
     body.querySelector('#p2i-run').addEventListener('click', async () => {
       const fmt = body.querySelector('#p2i-fmt').value;
@@ -572,8 +621,8 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
     });
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="p2i-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="p2i-drop"></div>`;
     body.querySelector('#p2i-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Convert Pages to JPG or PNG',
@@ -652,16 +701,17 @@ export function mountPdfToTextTool(root, { tool, initialPdf, onBack }) {
       body.querySelector('#p2t-dl-md').addEventListener('click', () => {
         downloadBlob(new Blob([area.value], { type: 'text/markdown;charset=utf-8' }), `${stem}.md`);
       });
-      body.querySelector('#p2t-new').addEventListener('click', showDrop);
+      body.querySelector('#p2t-new').addEventListener('click', () => showDrop());
     } catch (err) {
       if (prog) prog.remove();
-      showToast('Text extraction failed: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not extract text from "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
     }
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="p2t-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="p2t-drop"></div>`;
     body.querySelector('#p2t-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Extract Searchable Text',
@@ -722,7 +772,7 @@ export function mountExtractImagesTool(root, { tool, initialPdf, onBack }) {
         </div>
       `;
 
-      body.querySelector('#ei-new').addEventListener('click', showDrop);
+      body.querySelector('#ei-new').addEventListener('click', () => showDrop());
       body.querySelector('#ei-zip')?.addEventListener('click', async () => {
         const zfd = new FormData();
         zfd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
@@ -752,15 +802,17 @@ export function mountExtractImagesTool(root, { tool, initialPdf, onBack }) {
       if (prog) prog.remove();
       if (err?.name === 'AbortError' || prog?.isCancelled()) {
         showToast('Image scan cancelled.', 'info');
+        showDrop();
       } else {
-        showToast('Extract images failed: ' + err.message, 'error');
+        const msg = err?.message || `Could not scan "${filename}".`;
+        showToast(msg, 'error');
+        showDrop(msg);
       }
-      showDrop();
     }
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="ei-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="ei-drop"></div>`;
     body.querySelector('#ei-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Extract All Embedded Photos & Images',
@@ -795,8 +847,9 @@ export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
         return;
       }
     } catch (err) {
-      showToast('Could not open PDF: ' + err.message, 'error');
-      showDrop();
+      const msg = err?.message || `Could not open "${filename}".`;
+      showToast(msg, 'error');
+      showDrop(msg);
       return;
     }
     body.innerHTML = `
@@ -813,7 +866,7 @@ export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
       </div>
     `;
     const outEl = body.querySelector('#p2w-output');
-    body.querySelector('#p2w-new').addEventListener('click', showDrop);
+    body.querySelector('#p2w-new').addEventListener('click', () => showDrop());
 
     body.querySelector('#p2w-run').addEventListener('click', async () => {
       const prog = createProgressUI(outEl, 'Extracting structured text…');
@@ -866,8 +919,8 @@ export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
     });
   };
 
-  const showDrop = () => {
-    body.innerHTML = `<div class="workspace-card" id="p2w-drop"></div>`;
+  const showDrop = (errorMessage = '') => {
+    body.innerHTML = `${errorBannerHtml(errorMessage)}<div class="workspace-card" id="p2w-drop"></div>`;
     body.querySelector('#p2w-drop').appendChild(
       createDropzone({
         title: 'Drop a PDF to Convert to Editable Word (.docx)',
