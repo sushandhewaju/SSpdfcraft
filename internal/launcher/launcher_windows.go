@@ -7,13 +7,47 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"unsafe"
 )
+
+var (
+	user32DLL   = syscall.NewLazyDLL("user32.dll")
+	messageBoxW = user32DLL.NewProc("MessageBoxW")
+)
+
+const (
+	mbOK            = 0x00000000
+	mbIconWarning   = 0x00000030
+	mbSetForeground = 0x00010000
+)
+
+// ShowMessageBox displays a native Windows dialog box using user32.dll without CGO.
+func ShowMessageBox(title, message string) error {
+	titlePtr, err := syscall.UTF16PtrFromString(title)
+	if err != nil {
+		return err
+	}
+	msgPtr, err := syscall.UTF16PtrFromString(message)
+	if err != nil {
+		return err
+	}
+	ret, _, callErr := messageBoxW.Call(
+		0,
+		uintptr(unsafe.Pointer(msgPtr)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		uintptr(mbOK|mbIconWarning|mbSetForeground),
+	)
+	if ret == 0 && callErr != nil && callErr != syscall.Errno(0) {
+		return callErr
+	}
+	return nil
+}
 
 // OpenAppWindow launches the local UI in a standalone Chromium/Edge desktop app window on Windows,
 // falling back to the system default browser if none are installed.
 func OpenAppWindow(url string) error {
 	candidates := browserCandidates()
-	profileDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "SSpdfcraft", "AppProfile")
+	profileDir := filepath.Join(AppDataDir(), "AppProfile")
 	_ = os.MkdirAll(profileDir, 0o755)
 
 	for _, bin := range candidates {

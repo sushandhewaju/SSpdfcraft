@@ -22,28 +22,56 @@ import (
 	"github.com/sushandhewaju/SSpdfcraft/internal/pdfops"
 )
 
-const AppVersion = "1.0.0"
+const (
+	AppVersion           = "1.0.0"
+	DefaultShutdownGrace = 20 * time.Second
+)
+
+// Options configures optional server lifecycle behavior.
+type Options struct {
+	AutoShutdown  bool
+	ShutdownGrace time.Duration
+	ShutdownFn    func()
+}
 
 // Server handles local HTTP API endpoints and serves the embedded web UI.
 type Server struct {
 	staticFS       fs.FS
 	autoShutdown   bool
+	shutdownGrace  time.Duration
 	shutdownFn     func()
+	shutdownOnce   sync.Once
 	mu             sync.Mutex
 	activeClients  int
 	shutdownTimer  *time.Timer
+	shutdownGen    uint64
 	hasEverConnect bool
 }
 
-// New creates a new SSpdfcraft local HTTP server handler.
+// New creates a new SSpdfcraft local HTTP server handler with the default 20s shutdown grace period.
 func New(staticFS fs.FS, autoShutdown bool, shutdownFn func()) http.Handler {
+	return NewWithOptions(staticFS, Options{
+		AutoShutdown:  autoShutdown,
+		ShutdownGrace: DefaultShutdownGrace,
+		ShutdownFn:    shutdownFn,
+	})
+}
+
+// NewWithOptions creates a new SSpdfcraft local HTTP server handler with custom options.
+func NewWithOptions(staticFS fs.FS, opts Options) http.Handler {
 	_ = mime.AddExtensionType(".mjs", "application/javascript")
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 
+	grace := opts.ShutdownGrace
+	if grace <= 0 {
+		grace = DefaultShutdownGrace
+	}
+
 	s := &Server{
-		staticFS:     staticFS,
-		autoShutdown: autoShutdown,
-		shutdownFn:   shutdownFn,
+		staticFS:      staticFS,
+		autoShutdown:  opts.AutoShutdown,
+		shutdownGrace: grace,
+		shutdownFn:    opts.ShutdownFn,
 	}
 
 	mux := http.NewServeMux()
@@ -221,13 +249,19 @@ func readUploadedFile(r *http.Request, field string) ([]byte, string, error) {
 	return data, header.Filename, nil
 }
 
+func (s *Server) triggerShutdown() {
+	if s.shutdownFn == nil {
+		return
+	}
+	s.shutdownOnce.Do(s.shutdownFn)
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
 		"app":     "SSpdfcraft",
 		"version": AppVersion,
 		"offline": true,
-		"limits":  "none",
 	})
 }
 
@@ -245,6 +279,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.activeClients++
 	s.hasEverConnect = true
+	s.shutdownGen++
 	if s.shutdownTimer != nil {
 		s.shutdownTimer.Stop()
 		s.shutdownTimer = nil
@@ -255,12 +290,17 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.activeClients--
 		if s.autoShutdown && s.hasEverConnect && s.activeClients <= 0 && s.shutdownFn != nil {
-			s.shutdownTimer = time.AfterFunc(8*time.Second, func() {
+			s.shutdownGen++
+			gen := s.shutdownGen
+			if s.shutdownTimer != nil {
+				s.shutdownTimer.Stop()
+			}
+			s.shutdownTimer = time.AfterFunc(s.shutdownGrace, func() {
 				s.mu.Lock()
-				shouldStop := s.activeClients <= 0
+				shouldStop := s.activeClients <= 0 && s.shutdownGen == gen
 				s.mu.Unlock()
 				if shouldStop {
-					s.shutdownFn()
+					s.triggerShutdown()
 				}
 			})
 		}
@@ -289,11 +329,19 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	s.mu.Lock()
+	s.shutdownGen++
+	if s.shutdownTimer != nil {
+		s.shutdownTimer.Stop()
+		s.shutdownTimer = nil
+	}
+	s.mu.Unlock()
+
 	writeJSON(w, http.StatusOK, map[string]string{"status": "shutting_down"})
 	if s.shutdownFn != nil {
 		go func() {
-			time.Sleep(250 * time.Millisecond)
-			s.shutdownFn()
+			time.Sleep(100 * time.Millisecond)
+			s.triggerShutdown()
 		}()
 	}
 }

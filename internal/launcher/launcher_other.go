@@ -16,3 +16,8 @@ func OpenAppWindow(url string) error {
 		return exec.Command("xdg-open", url).Start()
 	}
 }
+
+// ShowMessageBox is a no-op on non-Windows platforms where stderr/logs are available.
+func ShowMessageBox(title, message string) error {
+	return nil
+}

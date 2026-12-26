@@ -2,12 +2,16 @@ package server
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func newTestHandler() (http.Handler, *bool) {
@@ -194,6 +198,129 @@ func TestPrecompressedGzipStaticAssets(t *testing.T) {
 	}
 	if !bytes.Equal(recModel.Body.Bytes(), gzModel) {
 		t.Fatalf("expected exact .traineddata.gz bytes")
+	}
+}
+
+func TestDefaultShutdownGraceIs20Seconds(t *testing.T) {
+	if DefaultShutdownGrace != 20*time.Second {
+		t.Fatalf("DefaultShutdownGrace = %v, want 20s", DefaultShutdownGrace)
+	}
+}
+
+func connectHeartbeat(t *testing.T, baseURL string) (cancel func(), closeResp func()) {
+	t.Helper()
+	ctx, cancelFn := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/heartbeat", nil)
+	if err != nil {
+		cancelFn()
+		t.Fatalf("new heartbeat request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancelFn()
+		t.Fatalf("connect heartbeat: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		cancelFn()
+		t.Fatalf("heartbeat status = %d, want 200", resp.StatusCode)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	if !scanner.Scan() || !strings.Contains(scanner.Text(), "data: connected") {
+		resp.Body.Close()
+		cancelFn()
+		t.Fatalf("expected 'data: connected', got %q (err=%v)", scanner.Text(), scanner.Err())
+	}
+	return cancelFn, func() { _ = resp.Body.Close() }
+}
+
+func TestAutoShutdownGraceAndReload(t *testing.T) {
+	shutdownCh := make(chan struct{}, 2)
+	staticFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<html>SSpdfcraft</html>")},
+	}
+	h := NewWithOptions(staticFS, Options{
+		AutoShutdown:  true,
+		ShutdownGrace: 220 * time.Millisecond,
+		ShutdownFn: func() {
+			shutdownCh <- struct{}{}
+		},
+	})
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	// 1. Open tab 1, then close it (simulating reload / tab restore) and reconnect before grace expires.
+	cancel1, close1 := connectHeartbeat(t, ts.URL)
+	cancel1()
+	close1()
+
+	time.Sleep(60 * time.Millisecond)
+	cancel2, close2 := connectHeartbeat(t, ts.URL)
+
+	// Wait longer than the grace period: reload/restore must NOT kill the server.
+	select {
+	case <-shutdownCh:
+		cancel2()
+		close2()
+		t.Fatalf("server shut down despite client reconnecting within grace period")
+	case <-time.After(320 * time.Millisecond):
+	}
+
+	// 2. Open a second tab while tab 2 is still open; closing one tab must NOT trigger shutdown.
+	cancel3, close3 := connectHeartbeat(t, ts.URL)
+	cancel2()
+	close2()
+	select {
+	case <-shutdownCh:
+		cancel3()
+		close3()
+		t.Fatalf("server shut down while another tab was still connected")
+	case <-time.After(320 * time.Millisecond):
+	}
+
+	// 3. Closing the last tab must trigger shutdown after the grace period.
+	cancel3()
+	close3()
+	select {
+	case <-shutdownCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected auto-shutdown after closing last tab")
+	}
+}
+
+func TestShutdownEndpointQuitsImmediately(t *testing.T) {
+	shutdownCh := make(chan struct{}, 1)
+	staticFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<html>SSpdfcraft</html>")},
+	}
+	h := NewWithOptions(staticFS, Options{
+		AutoShutdown:  true,
+		ShutdownGrace: 20 * time.Second,
+		ShutdownFn: func() {
+			shutdownCh <- struct{}{}
+		},
+	})
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/shutdown", nil)
+	if err != nil {
+		t.Fatalf("new shutdown request: %v", err)
+	}
+	req.Header.Set("Origin", ts.URL)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/shutdown: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/shutdown status = %d, want 200", resp.StatusCode)
+	}
+
+	select {
+	case <-shutdownCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected POST /api/shutdown to trigger shutdown promptly")
 	}
 }
 
