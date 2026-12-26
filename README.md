@@ -4,13 +4,24 @@
 
 ## Download & Run on Windows
 
-1. Download **`SSpdfcraft.exe`** directly with one click:
-   - **[Download `SSpdfcraft.exe` (Windows 64-bit, ~15 MB)](https://github.com/sushandhewaju/SSpdfcraft/raw/main/SSpdfcraft.exe)**
-   - Or browse [`SSpdfcraft.exe`](./SSpdfcraft.exe) in this repository / [Releases](https://github.com/sushandhewaju/SSpdfcraft/releases/latest)
-2. Double-click **`SSpdfcraft.exe`** — no installation, no Python, no Node.js, and no internet connection required.
-3. SSpdfcraft starts a private local server on `127.0.0.1` and opens in a clean standalone desktop app window (using Microsoft Edge/Chrome App Mode, with automatic fallback to your default browser). Closing the window cleanly shuts down the background process.
+1. Go to **[GitHub Releases](https://github.com/sushandhewaju/SSpdfcraft/releases/latest)** and download **`SSpdfcraft.exe`** (and optionally **`SSpdfcraft.exe.sha256`**) from the **Assets** section.
+2. *(Optional)* Verify the SHA-256 checksum on Windows before running:
 
-> **Note for Windows SmartScreen:** Because `SSpdfcraft.exe` is an unsigned open-source binary compiled directly from this repository, Windows Defender SmartScreen may show a warning on first run. Click **More info → Run anyway** (or build from source using `build.sh`).
+   ```powershell
+   # PowerShell — compare the Hash output with the value in SSpdfcraft.exe.sha256
+   Get-FileHash .\SSpdfcraft.exe -Algorithm SHA256
+   ```
+
+   Or in Command Prompt (`cmd.exe`):
+
+   ```cmd
+   certutil -hashfile SSpdfcraft.exe SHA256
+   ```
+
+3. Double-click **`SSpdfcraft.exe`** — no installation, no Python, no Node.js, and no internet connection required.
+4. SSpdfcraft starts a private local server on `127.0.0.1` and opens in a clean standalone desktop app window (using Microsoft Edge/Chrome App Mode, with automatic fallback to your default browser). Closing the window cleanly shuts down the background process.
+
+> **Note for Windows SmartScreen:** Because `SSpdfcraft.exe` is an unsigned open-source binary, Windows Defender SmartScreen may warn on first run. Click **More info → Run anyway** (or build from source using `build.sh`).
 
 ## Included Tools (28 Unlimited PDF Tools)
 
@@ -71,6 +82,7 @@ cd .. && go run .
 ```
 
 Optional CLI flags:
+- `--version` — Print the SSpdfcraft version and exit
 - `--port 8787` — Bind to a fixed localhost port instead of auto-picking a free port
 - `--no-open` — Start the server without auto-opening a window
 - `--no-autoshutdown` — Keep the server running after closing the window

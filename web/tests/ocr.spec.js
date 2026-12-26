@@ -279,7 +279,7 @@ test('OCR PDF processes a 20-page scanned PDF with 2 workers without freezing an
   }
 });
 
-test('OCR PDF prompts via shared password loader for locked PDFs', async ({ page }) => {
+test('OCR PDF prompts via shared password loader for locked PDFs', async ({ page, baseURL }) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-ocr-locked-'));
   const plainPdf = path.join(tmpDir, 'plain.pdf');
   const lockedPdf = path.join(tmpDir, 'locked.pdf');
@@ -293,7 +293,7 @@ test('OCR PDF prompts via shared password loader for locked PDFs', async ({ page
     fd.append('file', new Blob([await fs.readFile(plainPdf)], { type: 'application/pdf' }), 'plain.pdf');
     fd.append('userPassword', 'secret123');
     fd.append('ownerPassword', 'owner123');
-    const resp = await fetch('http://127.0.0.1:8787/api/encrypt', { method: 'POST', body: fd });
+    const resp = await fetch(`${baseURL}/api/encrypt`, { method: 'POST', body: fd });
     expect(resp.ok).toBe(true);
     await fs.writeFile(lockedPdf, Buffer.from(await resp.arrayBuffer()));
 

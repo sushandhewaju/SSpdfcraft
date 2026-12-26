@@ -404,7 +404,7 @@ test('page links stay valid after Merge and warn/clean up when Organize deletes 
   }
 });
 
-test('editor loads existing links from a locked PDF via the shared password loader', async ({ page }) => {
+test('editor loads existing links from a locked PDF via the shared password loader', async ({ page, baseURL }) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sspdfcraft-links-lock-'));
   const plainPdf = path.join(tmpDir, 'plain.pdf');
   const lockedPdf = path.join(tmpDir, 'locked.pdf');
@@ -419,7 +419,7 @@ test('editor loads existing links from a locked PDF via the shared password load
     fd.append('file', new Blob([await fs.readFile(plainPdf)], { type: 'application/pdf' }), 'plain.pdf');
     fd.append('userPassword', 'linkpass');
     fd.append('ownerPassword', 'ownerpass');
-    const resp = await fetch('http://127.0.0.1:8787/api/encrypt', { method: 'POST', body: fd });
+    const resp = await fetch(`${baseURL}/api/encrypt`, { method: 'POST', body: fd });
     expect(resp.ok).toBe(true);
     await fs.writeFile(lockedPdf, Buffer.from(await resp.arrayBuffer()));
 

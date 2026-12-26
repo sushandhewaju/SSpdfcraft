@@ -18,14 +18,27 @@ import (
 	"github.com/sushandhewaju/SSpdfcraft/internal/server"
 )
 
+// version is overridden at release build time via -ldflags "-X main.version=<tag>".
+var version = "dev"
+
 //go:embed all:web/dist
 var embeddedWeb embed.FS
+
+func formatVersion() string {
+	return fmt.Sprintf("SSpdfcraft %s", version)
+}
 
 func main() {
 	portFlag := flag.Int("port", 0, "Port to bind on 127.0.0.1 (0 picks a free port automatically)")
 	noOpen := flag.Bool("no-open", false, "Do not automatically open the app window")
 	noAutoShutdown := flag.Bool("no-autoshutdown", false, "Keep server running after the app window is closed")
+	versionFlag := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Println(formatVersion())
+		return
+	}
 
 	webFS, err := fs.Sub(embeddedWeb, "web/dist")
 	if err != nil {

@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Embed Windows icon and metadata
+        run: go run github.com/tc-hib/go-winres@latest make --arch amd64 --in winres/winres.json --out rsrc
+
+      - name: Cross-compile Windows executable
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w -H=windowsgui -X main.version=${TAG}" \
+            -o SSpdfcraft.exe .
+          sha256sum SSpdfcraft.exe > SSpdfcraft.exe.sha256
+          ls -lh SSpdfcraft.exe SSpdfcraft.exe.sha256
+          cat SSpdfcraft.exe.sha256
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "${TAG}" \
+            SSpdfcraft.exe \
+            SSpdfcraft.exe.sha256 \
+            --title "SSpdfcraft ${TAG}" \
+            --generate-notes
