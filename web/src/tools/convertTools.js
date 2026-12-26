@@ -14,6 +14,8 @@ import {
   parsePageRanges,
   createProgressUI,
   escapeHtml,
+  confirmLargeFileIfNeeded,
+  yieldToUi,
 } from '../utils/pdfEngine.js';
 import {
   getFontSet,
@@ -109,7 +111,7 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
       accept: 'image/png,image/jpeg,image/webp,image/gif,image/bmp',
       multiple: true,
       title: 'Drop JPG, PNG, or WebP images here',
-      subtitle: 'Add unlimited images — drag thumbnails to reorder pages',
+      subtitle: 'Add images — drag thumbnails to reorder pages',
       buttonText: 'Select Images',
       onFiles: async (files) => {
         for (const f of files) {
@@ -133,6 +135,14 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
 
   body.querySelector('#i2p-run').addEventListener('click', async () => {
     if (!images.length) return;
+    const totalBytes = images.reduce((sum, img) => sum + (img.file?.size || 0), 0);
+    const ok = await confirmLargeFileIfNeeded({
+      bytesLength: totalBytes,
+      pageCount: images.length,
+      filename: `${images.length} images`,
+    });
+    if (!ok) return;
+
     const prog = createProgressUI(outEl, 'Building PDF from images…');
     try {
       const doc = await PDFDocument.create();
@@ -141,7 +151,18 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
       const margin = parseFloat(body.querySelector('#i2p-margin').value) || 0;
 
       for (let i = 0; i < images.length; i++) {
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Image conversion cancelled.', 'info');
+          return;
+        }
         prog.update(((i + 1) / images.length) * 92, `Embedding image ${i + 1}/${images.length}…`);
+        await yieldToUi();
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Image conversion cancelled.', 'info');
+          return;
+        }
         const item = images[i];
         // Normalize WebP/GIF/BMP via canvas to PNG/JPEG so pdf-lib embeds 100% of browser-supported images!
         let embedded;
@@ -180,6 +201,11 @@ export function mountImagesToPdfTool(root, { tool, onBack, onChainTool }) {
         });
       }
 
+      if (prog.isCancelled()) {
+        prog.remove();
+        showToast('Image conversion cancelled.', 'info');
+        return;
+      }
       const outBytes = await doc.save();
       prog.remove();
       const blob = new Blob([outBytes], { type: 'application/pdf' });
@@ -251,9 +277,9 @@ export function mountHtmlToPdfTool(root, { tool, onBack, onChainTool }) {
 SSpdfcraft converts your Markdown, HTML, or plain text into a clean multi-page PDF completely offline.
 
 ## Key Highlights
-- No file size limits
-- No page count caps
-- Instant local processing</textarea>
+- 100% offline local processing
+- No file uploads or watermarks
+- Supports Latin and Devanagari text</textarea>
       </div>
 
       <div class="action-bar">
@@ -394,6 +420,15 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
       bytes = prepared.bytes;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
       showToast('Could not open PDF: ' + err.message, 'error');
@@ -447,6 +482,7 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
       if (!pages.length) { showToast('No valid pages selected', 'error'); return; }
 
       gallery.innerHTML = '';
+      outEl.innerHTML = '';
       const prog = createProgressUI(outEl, 'Rendering pages…');
       try {
         const zip = new JSZip();
@@ -456,8 +492,19 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
         const scale = dpi / 72;
 
         for (let i = 0; i < pages.length; i++) {
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Image export cancelled.', 'info');
+            return;
+          }
           const p = pages[i];
           prog.update(((i + 1) / pages.length) * 90, `Rendering page ${p} (${i + 1}/${pages.length})…`);
+          await yieldToUi();
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Image export cancelled.', 'info');
+            return;
+          }
           const page = await pdfJsDoc.getPage(p);
           const vp = page.getViewport({ scale });
           const c = document.createElement('canvas');
@@ -467,6 +514,11 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
           cctx.fillStyle = '#ffffff';
           cctx.fillRect(0, 0, c.width, c.height);
           await page.render({ canvasContext: cctx, viewport: vp }).promise;
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Image export cancelled.', 'info');
+            return;
+          }
 
           const dataUrl = c.toDataURL(mime, 0.92);
           const blob = await fetch(dataUrl).then((r) => r.blob());
@@ -489,8 +541,19 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
           gallery.appendChild(card);
         }
 
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Image export cancelled.', 'info');
+          return;
+        }
         prog.update(96, 'Packaging ZIP…');
+        await yieldToUi();
         const zipBlob = await zip.generateAsync({ type: 'blob' });
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Image export cancelled.', 'info');
+          return;
+        }
         prog.remove();
         renderResultBanner(outEl, {
           blob: zipBlob,
@@ -500,7 +563,11 @@ export function mountPdfToImagesTool(root, { tool, initialPdf, onBack }) {
         });
       } catch (err) {
         prog.remove();
-        showToast('Render failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('Image export cancelled.', 'info');
+        } else {
+          showToast('Render failed: ' + err.message, 'error');
+        }
       }
     });
   };
@@ -527,15 +594,35 @@ export function mountPdfToTextTool(root, { tool, initialPdf, onBack }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
   const loadFile = async (filename, rawBytes) => {
-    body.innerHTML = `<div class="workspace-card"><p>Extracting text from all pages…</p></div>`;
+    body.innerHTML = `<div class="workspace-card" id="p2t-load-card"><p style="margin:0 0 8px;">Opening PDF…</p></div>`;
+    let prog = null;
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: prepared.bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       const pdfJsDoc = await loadPdfJs(prepared.bytes);
+      prog = createProgressUI(body.querySelector('#p2t-load-card'), 'Extracting text from pages…');
       const chunks = [];
       for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Text extraction cancelled.', 'info');
+          showDrop();
+          return;
+        }
+        prog.update((p / pdfJsDoc.numPages) * 100, `Extracting text from page ${p}/${pdfJsDoc.numPages}…`);
         const lines = await extractPageLines(pdfJsDoc, p);
         chunks.push(`--- Page ${p} ---\n${lines.join('\n')}`);
+        if (p % 5 === 0) await yieldToUi();
       }
+      prog.remove();
       const fullText = chunks.join('\n\n');
 
       body.innerHTML = `
@@ -567,7 +654,9 @@ export function mountPdfToTextTool(root, { tool, initialPdf, onBack }) {
       });
       body.querySelector('#p2t-new').addEventListener('click', showDrop);
     } catch (err) {
+      if (prog) prog.remove();
       showToast('Text extraction failed: ' + err.message, 'error');
+      showDrop();
     }
   };
 
@@ -593,15 +682,28 @@ export function mountExtractImagesTool(root, { tool, initialPdf, onBack }) {
   const body = renderWorkspaceShell(root, tool, onBack);
 
   const loadFile = async (filename, rawBytes) => {
-    body.innerHTML = `<div class="workspace-card"><p>Scanning PDF for embedded raster images via Go pdfcpu…</p></div>`;
+    body.innerHTML = `<div class="workspace-card" id="ei-load-card"><p style="margin:0 0 8px;">Scanning PDF for embedded raster images via Go pdfcpu…</p></div>`;
+    let prog = null;
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
       const bytes = prepared.bytes;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
+      prog = createProgressUI(body.querySelector('#ei-load-card'), 'Scanning embedded images…');
+      prog.update(50, 'Scanning embedded images…');
       const fd = new FormData();
       fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
-      const resp = await fetch('/api/extract-images', { method: 'POST', body: fd });
+      const resp = await fetch('/api/extract-images', { method: 'POST', body: fd, signal: prog.signal });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      prog.remove();
 
       body.innerHTML = `
         <div class="workspace-card">
@@ -647,7 +749,12 @@ export function mountExtractImagesTool(root, { tool, initialPdf, onBack }) {
         grid.appendChild(card);
       }
     } catch (err) {
-      showToast('Extract images failed: ' + err.message, 'error');
+      if (prog) prog.remove();
+      if (err?.name === 'AbortError' || prog?.isCancelled()) {
+        showToast('Image scan cancelled.', 'info');
+      } else {
+        showToast('Extract images failed: ' + err.message, 'error');
+      }
       showDrop();
     }
   };
@@ -678,6 +785,15 @@ export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
       bytes = prepared.bytes;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
     } catch (err) {
       showToast('Could not open PDF: ' + err.message, 'error');
       showDrop();
@@ -705,15 +821,27 @@ export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
         const pdfJsDoc = await loadPdfJs(bytes);
         const pages = [];
         for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('PDF to Word cancelled.', 'info');
+            return;
+          }
           prog.update((p / pdfJsDoc.numPages) * 80, `Reading page ${p}/${pdfJsDoc.numPages}…`);
           const lines = await extractPageLines(pdfJsDoc, p);
           pages.push({ pageNumber: p, lines });
+          if (p % 5 === 0) await yieldToUi();
+        }
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('PDF to Word cancelled.', 'info');
+          return;
         }
         prog.update(90, 'Generating .docx package…');
         const resp = await fetch('/api/export-docx', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: stripPdfExt(filename), filename, pages }),
+          signal: prog.signal,
         });
         if (!resp.ok) {
           const e = await resp.json().catch(() => ({}));
@@ -729,7 +857,11 @@ export function mountPdfToWordTool(root, { tool, initialPdf, onBack }) {
         });
       } catch (err) {
         prog.remove();
-        showToast('PDF to Word failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('PDF to Word cancelled.', 'info');
+        } else {
+          showToast('PDF to Word failed: ' + err.message, 'error');
+        }
       }
     });
   };

@@ -92,6 +92,9 @@ function closeMegaMenu() {
 }
 
 function initHeaderControls() {
+  if (searchInput) {
+    searchInput.placeholder = `Search ${TOOLS.length} tools… (Ctrl+K)`;
+  }
   document.getElementById('brand-home-btn').addEventListener('click', () => renderHome());
 
   allToolsBtn.addEventListener('click', (e) => {
@@ -181,8 +184,8 @@ export function renderHome() {
 
   mainEl.innerHTML = `
     <section class="hero">
-      <h1>Every PDF tool you need.<br/>Zero limits, 100% offline.</h1>
-      <p>Edit, sign, merge, split, compress, convert, protect, and compare PDFs locally on your computer — no hourly caps, no file size ceilings, no uploads.</p>
+      <h1>Every PDF tool you need.<br/>100% offline, no uploads.</h1>
+      <p>Edit, sign, merge, split, compress, convert, protect, and compare PDFs locally on your computer — 100% offline, no accounts, no uploads.</p>
       <div class="hero-actions">
         <button class="btn btn-primary btn-lg" id="hero-open-editor">${ICONS.edit} Open Visual PDF Editor</button>
         <button class="btn btn-secondary btn-lg" id="hero-merge">${ICONS.merge} Merge PDFs</button>

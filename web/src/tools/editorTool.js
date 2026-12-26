@@ -12,6 +12,7 @@ import {
   stripPdfExt,
   formatBytes,
   escapeHtml,
+  confirmLargeFileIfNeeded,
 } from '../utils/pdfEngine.js';
 import { ICONS } from '../utils/icons.js';
 import {
@@ -134,7 +135,7 @@ export function mountEditorTool(root, { mode = 'edit', initialPdf = null, onBack
     dropCard.appendChild(
       createDropzone({
         title: mode === 'sign' ? 'Drop a PDF to Fill & Sign' : 'Drop a PDF to Edit Visually',
-        subtitle: 'Unlimited pages, zero watermarks, 100% local & private',
+        subtitle: '100% offline & private — no uploads',
         buttonText: 'Open PDF in Editor',
         onFiles: async ([file]) => {
           const bytes = await fileToUint8Array(file);
@@ -163,6 +164,16 @@ async function launchEditorWorkspace(root, { bytes, filename, mode, onBack, onCh
     const prepared = await preparePdfBytes(bytes, filename);
     bytes = prepared.bytes;
     pdfLibDoc = prepared.doc;
+    const ok = await confirmLargeFileIfNeeded({
+      bytesLength: bytes.length,
+      pageCount: pdfLibDoc.getPageCount(),
+      filename,
+    });
+    if (!ok) {
+      root.classList.remove('editor-full');
+      onBack();
+      return;
+    }
     pdfJsDoc = await loadPdfJs(bytes);
   } catch (err) {
     root.classList.remove('editor-full');

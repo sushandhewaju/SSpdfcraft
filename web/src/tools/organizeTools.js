@@ -15,6 +15,8 @@ import {
   parseSplitGroups,
   createProgressUI,
   escapeHtml,
+  confirmLargeFileIfNeeded,
+  yieldToUi,
 } from '../utils/pdfEngine.js';
 import { remapInternalLinksAfterPageCopy } from './editorLinks.js';
 import { deduplicateFormFieldsAfterPageCopy } from './editorForms.js';
@@ -139,8 +141,8 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
   dropArea.appendChild(
     createDropzone({
       multiple: true,
-      title: 'Drop unlimited PDF files to merge',
-      subtitle: 'Add as many files as you want — drag rows to reorder before merging',
+      title: 'Drop PDF files to merge',
+      subtitle: 'Add your PDF files — drag rows to reorder before merging',
       buttonText: 'Add PDF Files',
       onFiles: async (picked) => {
         for (const f of picked) {
@@ -167,13 +169,33 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
       showToast('Please add at least 2 PDF files to merge', 'error');
       return;
     }
+    const totalBytes = files.reduce((sum, f) => sum + f.bytes.length, 0);
+    const totalPages = files.reduce((sum, f) => sum + f.pageCount, 0);
+    const ok = await confirmLargeFileIfNeeded({
+      bytesLength: totalBytes,
+      pageCount: totalPages,
+      filename: `${files.length} PDF files`,
+    });
+    if (!ok) return;
+
     const prog = createProgressUI(outEl, 'Merging documents…');
     try {
       const merged = await PDFDocument.create();
       const addBlank = body.querySelector('#merge-blank-sep').checked;
       const pageMap = [];
       for (let i = 0; i < files.length; i++) {
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Merge cancelled.', 'info');
+          return;
+        }
         prog.update(((i + 1) / files.length) * 90, `Merging ${files[i].name} (${i + 1}/${files.length})…`);
+        await yieldToUi();
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Merge cancelled.', 'info');
+          return;
+        }
         const src = await PDFDocument.load(files[i].bytes);
         const indices = src.getPageIndices();
         const copied = await merged.copyPages(src, indices);
@@ -186,10 +208,21 @@ export function mountMergeTool(root, { tool, initialPdf, onBack, onChainTool }) 
           merged.addPage([595.28, 841.89]);
         }
       }
+      if (prog.isCancelled()) {
+        prog.remove();
+        showToast('Merge cancelled.', 'info');
+        return;
+      }
       const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(merged, pageMap));
       const formNote = formatFormDedupeNote(deduplicateFormFieldsAfterPageCopy(merged, pageMap));
       prog.update(96, 'Finalizing PDF…');
+      await yieldToUi();
       const outBytes = await merged.save();
+      if (prog.isCancelled()) {
+        prog.remove();
+        showToast('Merge cancelled.', 'info');
+        return;
+      }
       prog.remove();
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       const outName = `${stripPdfExt(files[0].name)}-merged.pdf`;
@@ -214,12 +247,21 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
   const body = renderWorkspaceShell(root, tool, onBack);
 
   const loadFile = async (filename, rawBytes) => {
-    body.innerHTML = `<div class="workspace-card"><p>Loading page thumbnails…</p></div>`;
+    body.innerHTML = `<div class="workspace-card" id="org-loading-card"><p style="margin:0 0 8px;">Opening PDF…</p></div>`;
     let bytes = rawBytes;
     let pdfJsDoc;
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
       bytes = prepared.bytes;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
       showToast('Could not read PDF: ' + err.message, 'error');
@@ -230,10 +272,21 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
     // pageItems: { uid, origPage (1-based or 0 for blank), rotation, deleted, thumbCanvas }
     let uid = 1;
     const items = [];
+    const loadCard = body.querySelector('#org-loading-card');
+    const thumbProg = createProgressUI(loadCard, `Rendering thumbnails (0/${pdfJsDoc.numPages})…`);
     for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+      if (thumbProg.isCancelled()) {
+        thumbProg.remove();
+        showToast('Cancelled loading pages.', 'info');
+        showDrop();
+        return;
+      }
+      thumbProg.update((p / pdfJsDoc.numPages) * 100, `Rendering thumbnail ${p} of ${pdfJsDoc.numPages}…`);
       const thumb = await renderThumbnailCanvas(pdfJsDoc, p, 150);
       items.push({ uid: uid++, origPage: p, rotation: 0, deleted: false, thumb });
+      await yieldToUi();
     }
+    thumbProg.remove();
 
     body.innerHTML = `
       <div class="workspace-card">
@@ -356,11 +409,19 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
         showToast('At least one page must remain in the PDF', 'error');
         return;
       }
+      const prog = createProgressUI(outEl, 'Saving organized PDF…');
       try {
         const srcDoc = await PDFDocument.load(bytes);
         const outDoc = await PDFDocument.create();
         const pageMap = [];
-        for (const item of kept) {
+        for (let idx = 0; idx < kept.length; idx++) {
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Organize cancelled.', 'info');
+            return;
+          }
+          const item = kept[idx];
+          prog.update(((idx + 1) / kept.length) * 90, `Copying page ${idx + 1} of ${kept.length}…`);
           if (item.origPage === 0) {
             outDoc.addPage([595.28, 841.89]);
           } else {
@@ -373,10 +434,24 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
             outDoc.addPage(copied);
             pageMap.push({ srcDoc, srcPageIndex: item.origPage - 1, outPageIndex });
           }
+          if (idx % 10 === 0) await yieldToUi();
         }
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Organize cancelled.', 'info');
+          return;
+        }
+        prog.update(95, 'Finalizing PDF…');
+        await yieldToUi();
         const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
         const formNote = formatFormDedupeNote(deduplicateFormFieldsAfterPageCopy(outDoc, pageMap));
         const outBytes = await outDoc.save();
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Organize cancelled.', 'info');
+          return;
+        }
+        prog.remove();
         const blob = new Blob([outBytes], { type: 'application/pdf' });
         const outName = `${stripPdfExt(filename)}-organized.pdf`;
         renderResultBanner(outEl, {
@@ -387,6 +462,7 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
           onChainTool,
         });
       } catch (err) {
+        prog.remove();
         showToast('Organize failed: ' + err.message, 'error');
       }
     });
@@ -412,14 +488,24 @@ export function mountOrganizeTool(root, { tool, initialPdf, onBack, onChainTool 
 // ============================================================================
 export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
+  let activeThumbProg = null;
 
   const loadFile = async (filename, rawBytes) => {
-    body.innerHTML = `<div class="workspace-card"><p>Rendering page thumbnails…</p></div>`;
+    body.innerHTML = `<div class="workspace-card"><p>Opening PDF…</p></div>`;
     let bytes = rawBytes;
     let pdfJsDoc;
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
       bytes = prepared.bytes;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
       showToast('Could not open PDF: ' + err.message, 'error');
@@ -442,6 +528,7 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
 
         <div id="sp-pane-visual">
           <p style="font-size:13px;color:var(--text-muted);margin:0 0 10px;">Click the scissors icon between any two pages to split there.</p>
+          <div id="sp-thumb-progress"></div>
           <div class="thumb-grid" id="sp-grid"></div>
         </div>
 
@@ -473,34 +560,8 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
 
     let mode = 'visual';
     const grid = body.querySelector('#sp-grid');
+    const thumbProgSlot = body.querySelector('#sp-thumb-progress');
     const outEl = body.querySelector('#sp-output');
-
-    for (let p = 1; p <= total; p++) {
-      const card = document.createElement('div');
-      card.className = 'thumb-card';
-      const wrap = document.createElement('div');
-      wrap.className = 'thumb-canvas-wrap';
-      wrap.appendChild(await renderThumbnailCanvas(pdfJsDoc, p, 140));
-      const footer = document.createElement('div');
-      footer.className = 'thumb-footer';
-      footer.innerHTML = `<span>Page ${p}</span>`;
-      card.appendChild(wrap);
-      card.appendChild(footer);
-
-      if (p < total) {
-        const cutBtn = document.createElement('button');
-        cutBtn.className = 'split-cut-btn';
-        cutBtn.title = `Split after page ${p}`;
-        cutBtn.innerHTML = '✂';
-        cutBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (cuts.has(p)) { cuts.delete(p); cutBtn.classList.remove('active'); }
-          else { cuts.add(p); cutBtn.classList.add('active'); }
-        });
-        card.appendChild(cutBtn);
-      }
-      grid.appendChild(card);
-    }
 
     body.querySelectorAll('[data-smode]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -514,7 +575,10 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
       });
     });
 
-    body.querySelector('#sp-new').addEventListener('click', showDrop);
+    body.querySelector('#sp-new').addEventListener('click', () => {
+      if (activeThumbProg) activeThumbProg.cancel();
+      showDrop();
+    });
 
     body.querySelector('#sp-run').addEventListener('click', async () => {
       let groups = [];
@@ -546,6 +610,7 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
         }
       }
 
+      if (activeThumbProg) activeThumbProg.cancel();
       const prog = createProgressUI(outEl, 'Splitting PDF…');
       try {
         const srcDoc = await PDFDocument.load(bytes);
@@ -562,6 +627,11 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
           });
           const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(partDoc, pageMap));
           const outBytes = await partDoc.save();
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Split cancelled.', 'info');
+            return;
+          }
           prog.remove();
           const blob = new Blob([outBytes], { type: 'application/pdf' });
           renderResultBanner(outEl, {
@@ -578,7 +648,18 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
         let totalRemapped = 0;
         let totalDropped = 0;
         for (let i = 0; i < groups.length; i++) {
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Split cancelled.', 'info');
+            return;
+          }
           prog.update(((i + 1) / groups.length) * 90, `Creating part ${i + 1} of ${groups.length}…`);
+          await yieldToUi();
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Split cancelled.', 'info');
+            return;
+          }
           const partDoc = await PDFDocument.create();
           const indices = groups[i].map((p) => p - 1);
           const copied = await partDoc.copyPages(srcDoc, indices);
@@ -596,9 +677,20 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
             : `pages-${groups[i][0]}-${groups[i][groups[i].length - 1]}`;
           zip.file(`${stem}-part${String(i + 1).padStart(2, '0')}-${label}.pdf`, partBytes);
         }
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Split cancelled.', 'info');
+          return;
+        }
         const linkNote = formatLinkRemapNote({ remappedCount: totalRemapped, droppedCount: totalDropped });
         prog.update(96, 'Packaging ZIP archive…');
+        await yieldToUi();
         const zipBlob = await zip.generateAsync({ type: 'blob' });
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Split cancelled.', 'info');
+          return;
+        }
         prog.remove();
         renderResultBanner(outEl, {
           blob: zipBlob,
@@ -611,9 +703,47 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
         showToast('Split failed: ' + err.message, 'error');
       }
     });
+
+    const thumbProg = createProgressUI(thumbProgSlot, `Rendering page thumbnails (0/${total})…`);
+    activeThumbProg = thumbProg;
+    for (let p = 1; p <= total; p++) {
+      if (thumbProg.isCancelled() || !grid.isConnected) {
+        break;
+      }
+      thumbProg.update((p / total) * 100, `Rendering page thumbnail ${p} of ${total}…`);
+      const card = document.createElement('div');
+      card.className = 'thumb-card';
+      const wrap = document.createElement('div');
+      wrap.className = 'thumb-canvas-wrap';
+      wrap.appendChild(await renderThumbnailCanvas(pdfJsDoc, p, 140));
+      if (thumbProg.isCancelled() || !grid.isConnected) break;
+      const footer = document.createElement('div');
+      footer.className = 'thumb-footer';
+      footer.innerHTML = `<span>Page ${p}</span>`;
+      card.appendChild(wrap);
+      card.appendChild(footer);
+
+      if (p < total) {
+        const cutBtn = document.createElement('button');
+        cutBtn.className = 'split-cut-btn';
+        cutBtn.title = `Split after page ${p}`;
+        cutBtn.innerHTML = '✂';
+        cutBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (cuts.has(p)) { cuts.delete(p); cutBtn.classList.remove('active'); }
+          else { cuts.add(p); cutBtn.classList.add('active'); }
+        });
+        card.appendChild(cutBtn);
+      }
+      grid.appendChild(card);
+      await yieldToUi();
+    }
+    thumbProg.remove();
+    if (activeThumbProg === thumbProg) activeThumbProg = null;
   };
 
   const showDrop = () => {
+    if (activeThumbProg) activeThumbProg.cancel();
     body.innerHTML = `<div class="workspace-card" id="sp-drop"></div>`;
     body.querySelector('#sp-drop').appendChild(
       createDropzone({
@@ -633,17 +763,40 @@ export function mountSplitTool(root, { tool, initialPdf, onBack, onChainTool }) 
 // ============================================================================
 export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const body = renderWorkspaceShell(root, tool, onBack);
+  let activeThumbProg = null;
+
+  const showDrop = () => {
+    if (activeThumbProg) activeThumbProg.cancel();
+    body.innerHTML = `<div class="workspace-card" id="ex-drop"></div>`;
+    body.querySelector('#ex-drop').appendChild(
+      createDropzone({
+        title: 'Drop a PDF to Extract Specific Pages',
+        buttonText: 'Choose PDF File',
+        onFiles: async ([f]) => loadFile(f.name, await fileToUint8Array(f)),
+      })
+    );
+  };
 
   const loadFile = async (filename, rawBytes) => {
-    body.innerHTML = `<div class="workspace-card"><p>Loading thumbnails…</p></div>`;
+    body.innerHTML = `<div class="workspace-card"><p>Opening PDF…</p></div>`;
     let bytes = rawBytes;
     let pdfJsDoc;
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
       bytes = prepared.bytes;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       pdfJsDoc = await loadPdfJs(bytes);
     } catch (err) {
       showToast('Could not open PDF: ' + err.message, 'error');
+      showDrop();
       return;
     }
     const total = pdfJsDoc.numPages;
@@ -666,6 +819,7 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
             </div>
           </div>
         </div>
+        <div id="ex-thumb-progress"></div>
         <div class="thumb-grid" id="ex-grid"></div>
         <div class="action-bar">
           <label class="checkbox-row">
@@ -679,6 +833,7 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
     `;
 
     const grid = body.querySelector('#ex-grid');
+    const thumbProgSlot = body.querySelector('#ex-thumb-progress');
     const rangeInput = body.querySelector('#ex-range');
     const outEl = body.querySelector('#ex-output');
     const cards = [];
@@ -689,25 +844,6 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
         rangeInput.value = Array.from(selected).sort((a, b) => a - b).join(', ');
       }
     };
-
-    for (let p = 1; p <= total; p++) {
-      const card = document.createElement('div');
-      card.className = 'thumb-card';
-      const wrap = document.createElement('div');
-      wrap.className = 'thumb-canvas-wrap';
-      wrap.appendChild(await renderThumbnailCanvas(pdfJsDoc, p, 140));
-      const footer = document.createElement('div');
-      footer.className = 'thumb-footer';
-      footer.innerHTML = `<span>Page ${p}</span>`;
-      card.appendChild(wrap);
-      card.appendChild(footer);
-      card.addEventListener('click', () => {
-        if (selected.has(p)) selected.delete(p); else selected.add(p);
-        syncUI(true);
-      });
-      cards.push(card);
-      grid.appendChild(card);
-    }
 
     rangeInput.addEventListener('input', () => {
       selected.clear();
@@ -740,6 +876,8 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
         showToast('Select at least one page to extract', 'error');
         return;
       }
+      if (activeThumbProg) activeThumbProg.cancel();
+      const prog = createProgressUI(outEl, 'Extracting pages…');
       try {
         const srcDoc = await PDFDocument.load(bytes);
         const stem = stripPdfExt(filename);
@@ -747,7 +885,15 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
           const zip = new JSZip();
           let totalRemapped = 0;
           let totalDropped = 0;
-          for (const p of pages) {
+          for (let idx = 0; idx < pages.length; idx++) {
+            if (prog.isCancelled()) {
+              prog.remove();
+              showToast('Extract cancelled.', 'info');
+              return;
+            }
+            const p = pages[idx];
+            prog.update(((idx + 1) / pages.length) * 90, `Extracting page ${p} (${idx + 1}/${pages.length})…`);
+            await yieldToUi();
             const d = await PDFDocument.create();
             const [c] = await d.copyPages(srcDoc, [p - 1]);
             d.addPage(c);
@@ -756,8 +902,15 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
             totalDropped += r.droppedCount;
             zip.file(`${stem}-page-${p}.pdf`, await d.save());
           }
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Extract cancelled.', 'info');
+            return;
+          }
           const linkNote = formatLinkRemapNote({ remappedCount: totalRemapped, droppedCount: totalDropped });
+          prog.update(95, 'Packaging ZIP…');
           const zipBlob = await zip.generateAsync({ type: 'blob' });
+          prog.remove();
           renderResultBanner(outEl, {
             blob: zipBlob,
             filename: `${stem}-extracted-pages.zip`,
@@ -765,6 +918,13 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
             isPdf: false,
           });
         } else {
+          prog.update(50, `Extracting ${pages.length} pages…`);
+          await yieldToUi();
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Extract cancelled.', 'info');
+            return;
+          }
           const outDoc = await PDFDocument.create();
           const indices = pages.map((p) => p - 1);
           const copied = await outDoc.copyPages(srcDoc, indices);
@@ -775,6 +935,12 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
           });
           const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
           const outBytes = await outDoc.save();
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Extract cancelled.', 'info');
+            return;
+          }
+          prog.remove();
           const blob = new Blob([outBytes], { type: 'application/pdf' });
           renderResultBanner(outEl, {
             blob,
@@ -785,22 +951,42 @@ export function mountExtractTool(root, { tool, initialPdf, onBack, onChainTool }
           });
         }
       } catch (err) {
+        prog.remove();
         showToast('Extract failed: ' + err.message, 'error');
       }
     });
+
+    const thumbProg = createProgressUI(thumbProgSlot, `Rendering page thumbnails (0/${total})…`);
+    activeThumbProg = thumbProg;
+    for (let p = 1; p <= total; p++) {
+      if (thumbProg.isCancelled() || !grid.isConnected) break;
+      thumbProg.update((p / total) * 100, `Rendering page thumbnail ${p} of ${total}…`);
+      const card = document.createElement('div');
+      card.className = 'thumb-card';
+      const wrap = document.createElement('div');
+      wrap.className = 'thumb-canvas-wrap';
+      wrap.appendChild(await renderThumbnailCanvas(pdfJsDoc, p, 140));
+      if (thumbProg.isCancelled() || !grid.isConnected) break;
+      const footer = document.createElement('div');
+      footer.className = 'thumb-footer';
+      footer.innerHTML = `<span>Page ${p}</span>`;
+      card.appendChild(wrap);
+      card.appendChild(footer);
+      card.addEventListener('click', () => {
+        if (selected.has(p)) selected.delete(p); else selected.add(p);
+        syncUI(true);
+      });
+      cards.push(card);
+      if (selected.has(p)) card.classList.add('selected');
+      grid.appendChild(card);
+      await yieldToUi();
+    }
+    thumbProg.remove();
+    if (activeThumbProg === thumbProg) activeThumbProg = null;
   };
 
   if (initialPdf) loadFile(initialPdf.filename, initialPdf.bytes);
-  else {
-    body.innerHTML = `<div class="workspace-card" id="ex-drop"></div>`;
-    body.querySelector('#ex-drop').appendChild(
-      createDropzone({
-        title: 'Drop a PDF to Extract Specific Pages',
-        buttonText: 'Choose PDF File',
-        onFiles: async ([f]) => loadFile(f.name, await fileToUint8Array(f)),
-      })
-    );
-  }
+  else showDrop();
 }
 
 // ============================================================================
@@ -882,6 +1068,7 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       showToast('Please select both Document A and Document B', 'error');
       return;
     }
+    let prog = null;
     try {
       const prepA = await preparePdfBytes(fileA.bytes, fileA.name);
       fileA.bytes = prepA.bytes;
@@ -889,6 +1076,14 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       fileB.bytes = prepB.bytes;
       const docA = prepA.doc;
       const docB = prepB.doc;
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: fileA.bytes.length + fileB.bytes.length,
+        pageCount: docA.getPageCount() + docB.getPageCount(),
+        filename: `${fileA.name} + ${fileB.name}`,
+      });
+      if (!ok) return;
+
+      prog = createProgressUI(outEl, 'Interleaving pages…');
       const idxA = docA.getPageIndices();
       const idxB = docB.getPageIndices();
       if (body.querySelector('#mix-rev-a').checked) idxA.reverse();
@@ -898,6 +1093,12 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
       const pageMap = [];
       const maxLen = Math.max(idxA.length, idxB.length);
       for (let i = 0; i < maxLen; i++) {
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Mix cancelled.', 'info');
+          return;
+        }
+        prog.update(((i + 1) / Math.max(1, maxLen)) * 90, `Interleaving pair ${i + 1} of ${maxLen}…`);
         if (i < idxA.length) {
           const [p] = await outDoc.copyPages(docA, [idxA[i]]);
           pageMap.push({ srcDoc: docA, srcPageIndex: idxA[i], outPageIndex: outDoc.getPageCount() });
@@ -908,10 +1109,18 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
           pageMap.push({ srcDoc: docB, srcPageIndex: idxB[i], outPageIndex: outDoc.getPageCount() });
           outDoc.addPage(p);
         }
+        if (i % 10 === 0) await yieldToUi();
       }
+      if (prog.isCancelled()) {
+        prog.remove();
+        showToast('Mix cancelled.', 'info');
+        return;
+      }
+      prog.update(96, 'Finalizing PDF…');
       const linkNote = formatLinkRemapNote(remapInternalLinksAfterPageCopy(outDoc, pageMap));
       const formNote = formatFormDedupeNote(deduplicateFormFieldsAfterPageCopy(outDoc, pageMap));
       const outBytes = await outDoc.save();
+      prog.remove();
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       renderResultBanner(outEl, {
         blob,
@@ -921,6 +1130,7 @@ export function mountAlternateMixTool(root, { tool, initialPdf, onBack, onChainT
         onChainTool,
       });
     } catch (err) {
+      if (prog) prog.remove();
       showToast('Mix failed: ' + err.message, 'error');
     }
   });

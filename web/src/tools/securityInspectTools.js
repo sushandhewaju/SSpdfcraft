@@ -74,7 +74,7 @@ export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }
         fd.append('allowCopy', body.querySelector('#pr-copy').checked ? 'true' : 'false');
         fd.append('allowModify', body.querySelector('#pr-mod').checked ? 'true' : 'false');
 
-        const resp = await fetch('/api/encrypt', { method: 'POST', body: fd });
+        const resp = await fetch('/api/encrypt', { method: 'POST', body: fd, signal: prog.signal });
         if (!resp.ok) {
           const e = await resp.json().catch(() => ({}));
           throw new Error(e.error || `HTTP ${resp.status}`);
@@ -91,7 +91,11 @@ export function mountProtectTool(root, { tool, initialPdf, onBack, onChainTool }
         });
       } catch (err) {
         prog.remove();
-        showToast('Encryption failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('Encryption cancelled.', 'info');
+        } else {
+          showToast('Encryption failed: ' + err.message, 'error');
+        }
       }
     });
   };
@@ -143,7 +147,7 @@ export function mountUnlockTool(root, { tool, initialPdf, onBack, onChainTool })
         const fd = new FormData();
         fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
         fd.append('password', body.querySelector('#ul-pw').value);
-        const resp = await fetch('/api/decrypt', { method: 'POST', body: fd });
+        const resp = await fetch('/api/decrypt', { method: 'POST', body: fd, signal: prog.signal });
         if (!resp.ok) {
           const e = await resp.json().catch(() => ({}));
           throw new Error(e.error || `HTTP ${resp.status}`);
@@ -160,7 +164,11 @@ export function mountUnlockTool(root, { tool, initialPdf, onBack, onChainTool })
         });
       } catch (err) {
         prog.remove();
-        showToast(err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('Unlock cancelled.', 'info');
+        } else {
+          showToast(err.message, 'error');
+        }
       }
     });
   };
@@ -463,7 +471,7 @@ export function mountRepairInspectTool(root, { tool, initialPdf, onBack, onChain
         try {
           const rfd = new FormData();
           rfd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
-          const rresp = await fetch('/api/repair', { method: 'POST', body: rfd });
+          const rresp = await fetch('/api/repair', { method: 'POST', body: rfd, signal: prog.signal });
           if (!rresp.ok) {
             const e = await rresp.json().catch(() => ({}));
             throw new Error(e.error || `HTTP ${rresp.status}`);
@@ -480,7 +488,11 @@ export function mountRepairInspectTool(root, { tool, initialPdf, onBack, onChain
           });
         } catch (err) {
           prog.remove();
-          showToast('Repair failed: ' + err.message, 'error');
+          if (err?.name === 'AbortError' || prog.isCancelled()) {
+            showToast('Repair cancelled.', 'info');
+          } else {
+            showToast('Repair failed: ' + err.message, 'error');
+          }
         }
       });
     } catch (err) {

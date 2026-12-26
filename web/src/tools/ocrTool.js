@@ -9,6 +9,7 @@ import {
   stripPdfExt,
   createProgressUI,
   escapeHtml,
+  confirmLargeFileIfNeeded,
 } from '../utils/pdfEngine.js';
 import { OCR_LANGUAGES, DEFAULT_OCR_LANGUAGE } from '../ocr/languages.js';
 import { runOcrOnPdf } from '../ocr/ocrEngine.js';
@@ -54,6 +55,15 @@ export function mountOcrTool(root, { tool, initialPdf, onBack, onChainTool }) {
   const handleBytes = async (filename, rawBytes) => {
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: prepared.bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       renderWorkspace(filename, prepared.bytes, prepared.doc);
     } catch (err) {
       const msg = err?.message || `Could not open "${filename}".`;
@@ -162,7 +172,7 @@ export function mountOcrTool(root, { tool, initialPdf, onBack, onChainTool }) {
       cancelBtn.textContent = 'Cancel';
       setRunning(true);
 
-      const prog = createProgressUI(progressSlot, 'Preparing OCR…');
+      const prog = createProgressUI(progressSlot, 'Preparing OCR…', { cancellable: false });
 
       try {
         // Reload a fresh PDFDocument from bytes so re-running OCR never stacks duplicate layers

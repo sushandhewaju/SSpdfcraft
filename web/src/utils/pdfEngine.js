@@ -281,6 +281,70 @@ export function parseSplitGroups(input, totalPages) {
   return groups;
 }
 
+export const LARGE_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
+export const LARGE_PAGE_COUNT = 100; // 100 pages
+
+export function yieldToUi() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Checks whether a PDF (or combined set of PDFs) exceeds our recommended browser
+ * memory/speed thresholds (50 MB or 100 pages). If so, prompts the user clearly
+ * before starting work and returns false if they cancel.
+ */
+export function confirmLargeFileIfNeeded({ bytesLength = 0, pageCount = 0, filename = '' } = {}) {
+  if (bytesLength <= LARGE_FILE_BYTES && pageCount <= LARGE_PAGE_COUNT) {
+    return Promise.resolve(true);
+  }
+  const modalRoot = document.getElementById('modal-root');
+  if (!modalRoot) return Promise.resolve(true);
+
+  const mbVal = bytesLength > 0 ? Math.max(1, Math.round(bytesLength / (1024 * 1024))) : 0;
+  let sizeDesc;
+  if (mbVal > 0 && pageCount > 0) {
+    sizeDesc = `about ${mbVal} MB / ${pageCount} pages`;
+  } else if (mbVal > 0) {
+    sizeDesc = `about ${mbVal} MB`;
+  } else {
+    sizeDesc = `${pageCount} pages`;
+  }
+
+  return new Promise((resolve) => {
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="large-file-backdrop">
+        <div class="modal-card" id="large-file-modal" role="dialog" aria-modal="true" aria-labelledby="lf-title">
+          <div class="modal-header">
+            <h3 id="lf-title">Large File Warning</h3>
+            <button type="button" class="icon-btn" id="lf-close" aria-label="Close">&times;</button>
+          </div>
+          ${filename ? `<p style="margin:0 0 8px;font-weight:600;">${escapeHtml(filename)}</p>` : ''}
+          <p id="lf-message" style="margin:0 0 16px;color:var(--text-secondary);">
+            This file is ${escapeHtml(sizeDesc)}; this tool may be slow or run out of memory. Continue?
+          </p>
+          <div class="action-bar" style="margin-top:8px;padding-top:12px;">
+            <button type="button" class="btn btn-secondary" id="lf-cancel">Cancel</button>
+            <button type="button" class="btn btn-primary" id="lf-continue">Continue</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const done = (ok) => {
+      window.removeEventListener('keydown', onKey);
+      modalRoot.innerHTML = '';
+      resolve(ok);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') done(false);
+    };
+    window.addEventListener('keydown', onKey);
+    modalRoot.querySelector('#lf-close').addEventListener('click', () => done(false));
+    modalRoot.querySelector('#lf-cancel').addEventListener('click', () => done(false));
+    modalRoot.querySelector('#lf-continue').addEventListener('click', () => done(true));
+  });
+}
+
 /**
  * Builds a consistent Sejda-style drag-and-drop file picker.
  */
@@ -288,7 +352,7 @@ export function createDropzone({
   accept = '.pdf,application/pdf',
   multiple = false,
   title = 'Drop your PDF file here',
-  subtitle = 'No file size or page limits — processed 100% locally on your PC',
+  subtitle = 'Processed 100% offline on your PC — no uploads',
   buttonText = 'Choose PDF File',
   compact = false,
   onFiles,
@@ -427,24 +491,51 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-export function createProgressUI(container, label = 'Processing…') {
-  let wrap = container.querySelector('.progress-wrap');
-  if (!wrap) {
-    wrap = document.createElement('div');
-    wrap.className = 'progress-wrap';
-    wrap.innerHTML = `
-      <div class="progress-track"><div class="progress-fill" style="width:0%"></div></div>
-      <div class="progress-label"></div>
-    `;
-    container.appendChild(wrap);
-  }
+export function createProgressUI(container, label = 'Processing…', { cancellable = true, onCancel = null } = {}) {
+  const existing = container.querySelector('.progress-wrap');
+  if (existing) existing.remove();
+
+  const controller = new AbortController();
+  const wrap = document.createElement('div');
+  wrap.className = 'progress-wrap';
+  wrap.innerHTML = `
+    <div class="progress-track"><div class="progress-fill" style="width:0%"></div></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;">
+      <div class="progress-label" style="margin:0;"></div>
+      ${cancellable ? '<button type="button" class="btn btn-secondary btn-sm progress-cancel-btn" style="border-color:var(--danger);color:var(--danger);">Cancel</button>' : ''}
+    </div>
+  `;
+  container.appendChild(wrap);
+
   const fill = wrap.querySelector('.progress-fill');
   const lbl = wrap.querySelector('.progress-label');
+  const cancelBtn = wrap.querySelector('.progress-cancel-btn');
   lbl.textContent = label;
+
+  const cancel = () => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    if (cancelBtn) {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = 'Cancelling…';
+    }
+    lbl.textContent = 'Cancelling…';
+    if (typeof onCancel === 'function') onCancel();
+  };
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', cancel);
+  }
+
   return {
+    signal: controller.signal,
+    isCancelled() {
+      return controller.signal.aborted;
+    },
+    cancel,
     update(pct, text) {
       fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-      if (text !== undefined) lbl.textContent = text;
+      if (text !== undefined && !controller.signal.aborted) lbl.textContent = text;
     },
     remove() {
       wrap.remove();

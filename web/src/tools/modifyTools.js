@@ -15,6 +15,8 @@ import {
   parsePageRanges,
   createProgressUI,
   escapeHtml,
+  confirmLargeFileIfNeeded,
+  yieldToUi,
 } from '../utils/pdfEngine.js';
 import {
   getFontSet,
@@ -43,6 +45,15 @@ function singlePdfFlow(root, { tool, initialPdf, onBack }, onReady) {
   const handleBytes = async (filename, rawBytes) => {
     try {
       const prepared = await preparePdfBytes(rawBytes, filename);
+      const ok = await confirmLargeFileIfNeeded({
+        bytesLength: prepared.bytes.length,
+        pageCount: prepared.doc.getPageCount(),
+        filename,
+      });
+      if (!ok) {
+        showDrop();
+        return;
+      }
       await onReady(body, filename, prepared.bytes, () => showDrop(), prepared);
     } catch (err) {
       const msg = err?.message || `Could not open "${filename}".`;
@@ -121,9 +132,10 @@ export function mountCompressTool(root, ctx) {
         let outBytes;
         if (modeSel.value === 'lossless') {
           prog.update(45, 'Optimizing PDF object streams with Go pdfcpu…');
+          await yieldToUi();
           const fd = new FormData();
           fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
-          const resp = await fetch('/api/optimize', { method: 'POST', body: fd });
+          const resp = await fetch('/api/optimize', { method: 'POST', body: fd, signal: prog.signal });
           if (!resp.ok) {
             const errJson = await resp.json().catch(() => ({}));
             throw new Error(errJson.error || `HTTP ${resp.status}`);
@@ -137,7 +149,18 @@ export function mountCompressTool(root, ctx) {
           const scale = dpi / 72;
 
           for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+            if (prog.isCancelled()) {
+              prog.remove();
+              showToast('Compression cancelled.', 'info');
+              return;
+            }
             prog.update((p / pdfJsDoc.numPages) * 88, `Compressing page ${p} of ${pdfJsDoc.numPages}…`);
+            await yieldToUi();
+            if (prog.isCancelled()) {
+              prog.remove();
+              showToast('Compression cancelled.', 'info');
+              return;
+            }
             const page = await pdfJsDoc.getPage(p);
             const baseVp = page.getViewport({ scale: 1 });
             const vp = page.getViewport({ scale });
@@ -155,8 +178,20 @@ export function mountCompressTool(root, ctx) {
             const newPage = outDoc.addPage([baseVp.width, baseVp.height]);
             newPage.drawImage(img, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
           }
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Compression cancelled.', 'info');
+            return;
+          }
           prog.update(95, 'Saving compressed PDF…');
+          await yieldToUi();
           outBytes = await outDoc.save({ useObjectStreams: true });
+        }
+
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Compression cancelled.', 'info');
+          return;
         }
 
         // Never return a file larger than (or degraded for equal size to) the input
@@ -183,7 +218,11 @@ export function mountCompressTool(root, ctx) {
         });
       } catch (err) {
         prog.remove();
-        showToast('Compression failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('Compression cancelled.', 'info');
+        } else {
+          showToast('Compression failed: ' + err.message, 'error');
+        }
       }
     });
   });
@@ -211,6 +250,7 @@ export function mountRotateTool(root, ctx) {
             <button class="btn btn-ghost btn-sm" id="rot-reset-angles">Reset</button>
           </div>
         </div>
+        <div id="rot-thumb-progress"></div>
         <div class="thumb-grid" id="rot-grid"></div>
         <div class="action-bar">
           <button class="btn btn-secondary" id="rot-new">Choose Different PDF</button>
@@ -221,48 +261,29 @@ export function mountRotateTool(root, ctx) {
     `;
 
     const grid = body.querySelector('#rot-grid');
+    const thumbProgSlot = body.querySelector('#rot-thumb-progress');
     const outEl = body.querySelector('#rot-output');
     const canvases = [];
     const badges = [];
 
-    for (let p = 1; p <= total; p++) {
-      const card = document.createElement('div');
-      card.className = 'thumb-card';
-      const wrap = document.createElement('div');
-      wrap.className = 'thumb-canvas-wrap';
-      const c = await renderThumbnailCanvas(pdfJsDoc, p, 140);
-      canvases.push(c);
-      wrap.appendChild(c);
-
-      const footer = document.createElement('div');
-      footer.className = 'thumb-footer';
-      footer.innerHTML = `<span>Page ${p}</span><span class="rot-deg">0°</span>`;
-      badges.push(footer.querySelector('.rot-deg'));
-
-      card.appendChild(wrap);
-      card.appendChild(footer);
-      card.addEventListener('click', () => {
-        angles[p - 1] = (angles[p - 1] + 90) % 360;
-        sync();
-      });
-      grid.appendChild(card);
-    }
-
     const sync = () => {
       angles.forEach((deg, idx) => {
-        canvases[idx].style.transform = `rotate(${deg}deg)`;
-        badges[idx].textContent = `${deg}°`;
+        if (canvases[idx]) canvases[idx].style.transform = `rotate(${deg}deg)`;
+        if (badges[idx]) badges[idx].textContent = `${deg}°`;
       });
     };
+
+    const thumbProg = createProgressUI(thumbProgSlot, `Rendering thumbnails (0/${total})…`);
 
     body.querySelector('#rot-all-cw').addEventListener('click', () => { for (let i = 0; i < total; i++) angles[i] = (angles[i] + 90) % 360; sync(); });
     body.querySelector('#rot-all-ccw').addEventListener('click', () => { for (let i = 0; i < total; i++) angles[i] = (angles[i] + 270) % 360; sync(); });
     body.querySelector('#rot-odd').addEventListener('click', () => { for (let i = 0; i < total; i += 2) angles[i] = (angles[i] + 90) % 360; sync(); });
     body.querySelector('#rot-even').addEventListener('click', () => { for (let i = 1; i < total; i += 2) angles[i] = (angles[i] + 90) % 360; sync(); });
     body.querySelector('#rot-reset-angles').addEventListener('click', () => { angles.fill(0); sync(); });
-    body.querySelector('#rot-new').addEventListener('click', reset);
+    body.querySelector('#rot-new').addEventListener('click', () => { thumbProg.cancel(); reset(); });
 
     body.querySelector('#rot-save').addEventListener('click', async () => {
+      thumbProg.cancel();
       try {
         const doc = await PDFDocument.load(bytes);
         doc.getPages().forEach((pg, i) => {
@@ -284,6 +305,35 @@ export function mountRotateTool(root, ctx) {
         showToast('Rotate failed: ' + err.message, 'error');
       }
     });
+
+    for (let p = 1; p <= total; p++) {
+      if (thumbProg.isCancelled() || !grid.isConnected) break;
+      thumbProg.update((p / total) * 100, `Rendering thumbnail ${p} of ${total}…`);
+      const card = document.createElement('div');
+      card.className = 'thumb-card';
+      const wrap = document.createElement('div');
+      wrap.className = 'thumb-canvas-wrap';
+      const c = await renderThumbnailCanvas(pdfJsDoc, p, 140);
+      if (thumbProg.isCancelled() || !grid.isConnected) break;
+      c.style.transform = `rotate(${angles[p - 1]}deg)`;
+      canvases[p - 1] = c;
+      wrap.appendChild(c);
+
+      const footer = document.createElement('div');
+      footer.className = 'thumb-footer';
+      footer.innerHTML = `<span>Page ${p}</span><span class="rot-deg">${angles[p - 1]}°</span>`;
+      badges[p - 1] = footer.querySelector('.rot-deg');
+
+      card.appendChild(wrap);
+      card.appendChild(footer);
+      card.addEventListener('click', () => {
+        angles[p - 1] = (angles[p - 1] + 90) % 360;
+        sync();
+      });
+      grid.appendChild(card);
+      await yieldToUi();
+    }
+    thumbProg.remove();
   });
 }
 
@@ -966,7 +1016,18 @@ export function mountGrayscaleTool(root, ctx) {
         const outDoc = await PDFDocument.create();
 
         for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Grayscale conversion cancelled.', 'info');
+            return;
+          }
           prog.update((p / pdfJsDoc.numPages) * 90, `Processing page ${p}/${pdfJsDoc.numPages}…`);
+          await yieldToUi();
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Grayscale conversion cancelled.', 'info');
+            return;
+          }
           const page = await pdfJsDoc.getPage(p);
           const baseVp = page.getViewport({ scale: 1 });
           const vp = page.getViewport({ scale });
@@ -991,6 +1052,11 @@ export function mountGrayscaleTool(root, ctx) {
           const pg = outDoc.addPage([baseVp.width, baseVp.height]);
           pg.drawImage(embedded, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
         }
+        if (prog.isCancelled()) {
+          prog.remove();
+          showToast('Grayscale conversion cancelled.', 'info');
+          return;
+        }
         const outBytes = await outDoc.save();
         prog.remove();
         const blob = new Blob([outBytes], { type: 'application/pdf' });
@@ -1003,7 +1069,11 @@ export function mountGrayscaleTool(root, ctx) {
         });
       } catch (err) {
         prog.remove();
-        showToast('Grayscale failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('Grayscale conversion cancelled.', 'info');
+        } else {
+          showToast('Grayscale failed: ' + err.message, 'error');
+        }
       }
     });
   });
@@ -1050,7 +1120,18 @@ export function mountFlattenTool(root, ctx) {
           const outDoc = await PDFDocument.create();
           const scale = 200 / 72;
           for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+            if (prog.isCancelled()) {
+              prog.remove();
+              showToast('Flatten cancelled.', 'info');
+              return;
+            }
             prog.update((p / pdfJsDoc.numPages) * 90, `Flattening page ${p}/${pdfJsDoc.numPages}…`);
+            await yieldToUi();
+            if (prog.isCancelled()) {
+              prog.remove();
+              showToast('Flatten cancelled.', 'info');
+              return;
+            }
             const page = await pdfJsDoc.getPage(p);
             const baseVp = page.getViewport({ scale: 1 });
             const vp = page.getViewport({ scale });
@@ -1066,6 +1147,11 @@ export function mountFlattenTool(root, ctx) {
             const pg = outDoc.addPage([baseVp.width, baseVp.height]);
             pg.drawImage(img, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
           }
+          if (prog.isCancelled()) {
+            prog.remove();
+            showToast('Flatten cancelled.', 'info');
+            return;
+          }
           outBytes = await outDoc.save();
         }
         prog.remove();
@@ -1079,7 +1165,11 @@ export function mountFlattenTool(root, ctx) {
         });
       } catch (err) {
         prog.remove();
-        showToast('Flatten failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('Flatten cancelled.', 'info');
+        } else {
+          showToast('Flatten failed: ' + err.message, 'error');
+        }
       }
     });
   });
@@ -1133,7 +1223,7 @@ export function mountNUpTool(root, ctx) {
         fd.append('n', body.querySelector('#nup-n').value);
         fd.append('margin', body.querySelector('#nup-margin').value);
         fd.append('border', body.querySelector('#nup-border').checked ? 'true' : 'false');
-        const resp = await fetch('/api/nup', { method: 'POST', body: fd });
+        const resp = await fetch('/api/nup', { method: 'POST', body: fd, signal: prog.signal });
         if (!resp.ok) {
           const e = await resp.json().catch(() => ({}));
           throw new Error(e.error || `HTTP ${resp.status}`);
@@ -1150,7 +1240,11 @@ export function mountNUpTool(root, ctx) {
         });
       } catch (err) {
         prog.remove();
-        showToast('N-Up failed: ' + err.message, 'error');
+        if (err?.name === 'AbortError' || prog.isCancelled()) {
+          showToast('N-Up cancelled.', 'info');
+        } else {
+          showToast('N-Up failed: ' + err.message, 'error');
+        }
       }
     });
   });
